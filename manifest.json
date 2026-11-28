@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Netflix Subtitle Filter",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Filter Netflix browsing cards by subtitle-language rules and import local subtitles on playback pages.",
   "minimum_chrome_version": "114",
   "permissions": [
@@ -58,7 +58,7 @@
         "https://www.netflix.com/*"
       ],
       "js": [
-        "src/video-identity.js",
+        "src/video-identity-main.js",
         "src/netflix-metadata-bridge.js"
       ],
       "run_at": "document_start",
