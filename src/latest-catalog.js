@@ -21,14 +21,7 @@
   const LATEST_CONTEXT = "windowedNewReleases";
   const SNAPSHOT_VERSION = 1;
   const MAX_LATEST_ITEMS = 200;
-  const LIST_FIELDS = Object.freeze([
-    "availability",
-    "episodeCount",
-    "inRemindMeList",
-    "itemSummary",
-    "queue",
-    "summary"
-  ]);
+  const LIST_FIELDS = Object.freeze(["summary"]);
 
   function own(object, key) {
     return Boolean(object) && Object.prototype.hasOwnProperty.call(object, key);
@@ -158,42 +151,56 @@
     return length;
   }
 
-  function discoverLatestListId(documentObject = document) {
-    const row = documentObject?.querySelector?.(`[data-list-context="${LATEST_CONTEXT}"]`);
-    if (!row) {
-      const error = new Error("Netflix latest row was not found");
-      error.code = "NCH_LATEST_ROW_NOT_READY";
-      throw error;
-    }
-    return parseTrackingListId(row);
-  }
-
-  function isPageNotReadyError(error) {
-    return error?.code === "NCH_LATEST_ROW_NOT_READY";
-  }
-
-  function discoverInlineLatestList(documentObject, listId) {
-    const lengths = new Set();
-
+  function discoverInlineLatestList(documentObject, requestedId = null) {
+    let descriptor = null;
     for (const script of Array.from(documentObject.scripts || [])) {
       if (script?.src || typeof script?.textContent !== "string") {
         continue;
       }
       for (const cache of videoIdentity.parseInlineFalcorCaches(script.textContent)) {
-        const length = verifiedLengthFromCache(cache, listId);
-        if (length != null) {
-          lengths.add(length);
+        const listIds = requestedId === null
+          ? Object.keys(graphFromCache(cache)?.lists || {}).filter(validListId)
+          : [requestedId];
+        for (const listId of listIds) {
+          const length = verifiedLengthFromCache(cache, listId);
+          if (length === null) {
+            continue;
+          }
+          if (descriptor && (descriptor.listId !== listId || descriptor.length !== length)) {
+            throw new Error("Netflix latest list metadata is inconsistent");
+          }
+          descriptor = { listId, length };
         }
       }
     }
+    return descriptor ? Object.freeze(descriptor) : null;
+  }
 
-    if (lengths.size !== 1) {
-      if (lengths.size === 0) {
-        return null;
-      }
-      throw new Error("Netflix latest list metadata is inconsistent");
+  function discoverLatestListId(documentObject = document) {
+    const row = documentObject?.querySelector?.(`[data-list-context="${LATEST_CONTEXT}"]`);
+    if (row) {
+      return parseTrackingListId(row);
     }
-    return Object.freeze({ listId, length: Array.from(lengths)[0] });
+
+    // A fresh /latest document may contain a verified list in its bootstrap
+    // even when the current layout omits the legacy row attribute. On SPA
+    // navigation the bootstrap may still describe the original browsing page.
+    const entry = documentObject.defaultView?.performance?.getEntriesByType?.("navigation")?.[0];
+    if (entry && /^\/latest\/?$/.test(documentObject.location?.pathname)
+      && /^\/latest\/?$/.test(new URL(entry.name).pathname)) {
+      const descriptor = discoverInlineLatestList(documentObject);
+      if (descriptor) {
+        return descriptor.listId;
+      }
+    }
+
+    const error = new Error("Netflix latest row was not found");
+    error.code = "NCH_LATEST_ROW_NOT_READY";
+    throw error;
+  }
+
+  function isPageNotReadyError(error) {
+    return error?.code === "NCH_LATEST_ROW_NOT_READY";
   }
 
   function discoverLatestList(documentObject = document) {
@@ -302,31 +309,20 @@
         throw new Error("Netflix latest list contains invalid or duplicate video references");
       }
 
-      let id = null;
-      for (const field of LIST_FIELDS) {
-        if (!own(slot, field)) {
-          throw new Error("Netflix latest list data is incomplete");
-        }
-        const reference = slot[field];
-        if (field === "itemSummary" && reference?.$type === "atom") {
-          continue;
-        }
-        const value = reference?.$type === "ref" ? reference.value : null;
-        const referencedId = String(value?.[1] || "");
-        if (
-          !Array.isArray(value)
-          || value.length !== 3
-          || value[0] !== "videos"
-          || value[2] !== field
-          || !validId(referencedId)
-          || (id !== null && id !== referencedId)
-        ) {
-          throw new Error("Netflix latest list contains invalid or inconsistent video references");
-        }
-        id = referencedId;
+      // Falcor can return a reference for the whole slot or for its summary
+      // field. Subtitle refresh only needs the canonical title ID. Fields
+      // such as episodeCount and queue are not evidence about title identity.
+      const wholeSlot = slot.$type === "ref";
+      const reference = wholeSlot ? slot : slot.summary;
+      const value = reference?.$type === "ref" ? reference.value : null;
+      if (!Array.isArray(value) || value[0] !== "videos"
+        || (wholeSlot ? value.length !== 2 : value.length !== 3 || value[2] !== "summary")
+        || !validId(value[1])) {
+        throw new Error("Netflix latest list contains invalid or incomplete video references");
       }
-      if (id === null || uniqueIds.has(id)) {
-        throw new Error("Netflix latest list contains invalid or duplicate video references");
+      const id = String(value[1]);
+      if (uniqueIds.has(id)) {
+        throw new Error("Netflix latest list contains duplicate video references");
       }
       uniqueIds.add(id);
       ids.push(id);

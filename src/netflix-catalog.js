@@ -375,12 +375,21 @@
     const ids = new Set();
     let complete = false;
 
-    for (let from = 0; from < MAX_CATALOG_ITEMS; from += CHUNK_SIZE) {
+    // Overlap consecutive ranges by one title. If Netflix inserts a release
+    // between requests, shifted offsets can otherwise skip titles silently.
+    let previousLastId;
+    let shiftedRange = false;
+    for (let from = 0; from < MAX_CATALOG_ITEMS - 1; from += CHUNK_SIZE - 1) {
       const to = Math.min(MAX_CATALOG_ITEMS - 1, from + CHUNK_SIZE - 1);
       const result = await fetchCatalogRange(context, language, from, to, options.signal);
       result.ids.forEach((id) => ids.add(id));
       options.onProgress?.({ code, loaded: ids.size, from, to });
 
+      if (from > 0 && result.ids[0] !== previousLastId) {
+        shiftedRange = true;
+        break;
+      }
+      previousLastId = result.ids.at(-1);
       if (result.referenceCount < to - from + 1) {
         complete = true;
         break;
@@ -415,7 +424,9 @@
       titlesComplete,
       titleSourceCount,
       ...(!complete ? {
-        error: `字幕目录超过安全读取上限（${MAX_CATALOG_ITEMS.toLocaleString()} 部），数据不完整`
+        error: shiftedRange
+          ? "读取期间字幕目录发生变化，暂时只使用已找到的影片"
+          : `字幕目录超过安全读取上限（${MAX_CATALOG_ITEMS.toLocaleString()} 部），数据不完整`
       } : {})
     };
   }
@@ -462,7 +473,8 @@
         record.latestEvidence == null
         || validLatestEvidence(record.latestEvidence)
       )
-      && Number.isFinite(builtAt)
+      && Number.isSafeInteger(record.builtAt)
+      && builtAt > 0
       && builtAt <= now + 5 * 60 * 1000
     );
   }
@@ -666,7 +678,12 @@
     return !Number.isFinite(minimum) || Number(record?.builtAt) >= minimum;
   }
 
-  function recordMeetsLatestEvidence(record, minimumBuiltAt, latestEvidence) {
+  function recordMeetsLatestEvidence(record, minimumBuiltAt, latestEvidence, now = Date.now()) {
+    // Even an identical Latest snapshot can lag subtitle additions or omit a
+    // new release. Old records remain usable as positive evidence on failure.
+    if (!config.isCatalogFresh(record?.builtAt, now)) {
+      return false;
+    }
     return Boolean(
       validLatestEvidence(latestEvidence)
       && record?.latestEvidence === latestEvidence
@@ -800,7 +817,7 @@
     const cacheRetryCount = Number(options.cacheRetryCount || 0);
     const selectedCodes = Array.from(new Set(codes))
       .filter((code) => config.LANGUAGES[code]?.genreId);
-    const context = extractMemberContext(options.documentObject || document);
+    const context = options.context || extractMemberContext(options.documentObject || document);
     const cacheMeta = await readCacheMeta();
     const generation = cacheMeta.generation;
     const storageKeys = Object.fromEntries(selectedCodes.map((code) => [
@@ -924,7 +941,10 @@
           if (bounded.signal.aborted) {
             throw abortError();
           }
-          const result = preserveStalePositiveTitles(fetchedResult, item.staleRecord);
+          const result = {
+            ...preserveStalePositiveTitles(fetchedResult, item.staleRecord),
+            builtAt: refreshStartedAt
+          };
           let effectiveIndex = result;
           if (result.complete) {
             const ids = Array.from(result.ids);
@@ -1080,6 +1100,7 @@
     CHUNK_SIZE,
     TITLE_BATCH_SIZE,
     MAX_CATALOG_ITEMS,
+    MAX_CATALOG_AGE_MS: config.MAX_CATALOG_AGE_MS,
     MAX_CACHE_RECORDS,
     MAX_CACHE_BYTES,
     CACHE_RECORD_PREFIX,

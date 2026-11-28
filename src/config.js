@@ -72,6 +72,13 @@
   const LATEST_SNAPSHOTS_KEY = "nchLatestSnapshotsV1";
   const DEFAULT_UI_LANGUAGE = "en";
   const CATALOG_RETRY_DELAYS_MS = Object.freeze([1000, 3000, 8000]);
+  const MAX_CATALOG_AGE_MS = 24 * 60 * 60 * 1000;
+
+  function isCatalogFresh(builtAt, now = Date.now()) {
+    return Number.isFinite(builtAt) && builtAt > 0
+      && builtAt <= now + 5 * 60 * 1000
+      && now - builtAt < MAX_CATALOG_AGE_MS;
+  }
 
   function getLanguage(code) {
     return LANGUAGES[code] || LANGUAGES[DEFAULT_SETTINGS.preferredLanguage];
@@ -143,6 +150,8 @@
     CATALOG_CACHE_KEY,
     LATEST_SNAPSHOTS_KEY,
     CATALOG_RETRY_DELAYS_MS,
+    MAX_CATALOG_AGE_MS,
+    isCatalogFresh,
     getLanguage,
     getFilterUrl,
     isNetflixUrl,

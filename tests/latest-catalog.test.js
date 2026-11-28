@@ -13,12 +13,7 @@ function fieldRef(id, field) {
 }
 
 function listSlot(id) {
-  return Object.fromEntries(latest.LIST_FIELDS.map((field) => [
-    field,
-    field === "itemSummary"
-      ? atom({ title: `Title ${id}` })
-      : fieldRef(id, field)
-  ]));
+  return { summary: fieldRef(id, "summary") };
 }
 
 function fakeDocument({
@@ -182,19 +177,12 @@ test("latest-row discovery fails closed for missing, malformed, unsafe, or confl
   assert.throws(() => latest.discoverLatestList(conflicting), /inconsistent/);
 });
 
-test("builds the bounded latest-list Falcor path with the exact field set", () => {
+test("requests only the summary identity for every slot in the bounded list", () => {
   assert.deepEqual(latest.buildListPath("new-items", 3), [
     "lists",
     "new-items",
     { from: 0, to: 2 },
-    [
-      "availability",
-      "episodeCount",
-      "inRemindMeList",
-      "itemSummary",
-      "queue",
-      "summary"
-    ]
+    ["summary"]
   ]);
   assert.throws(() => latest.buildListPath("new-items", 0), /invalid/);
   assert.throws(() => latest.buildListPath("new-items", 201), /invalid/);
@@ -273,22 +261,43 @@ test("rejects partial, error-bearing, non-video, malformed, and duplicate list r
     $type: "ref",
     value: ["people", "80000001", "summary"]
   };
-  assert.throws(() => latest.parseListPayload(nonVideo, "new-items", 1), /invalid or inconsistent/);
+  assert.throws(() => latest.parseListPayload(nonVideo, "new-items", 1), /invalid or incomplete/);
 
   const malformed = payloadFor("new-items", ["80000001"]);
   malformed.jsonGraph.lists["new-items"][0].summary = fieldRef("bad", "summary");
-  assert.throws(() => latest.parseListPayload(malformed, "new-items", 1), /invalid or inconsistent/);
+  assert.throws(() => latest.parseListPayload(malformed, "new-items", 1), /invalid or incomplete/);
 
   const inconsistent = payloadFor("new-items", ["80000001"]);
-  inconsistent.jsonGraph.lists["new-items"][0].summary = fieldRef("80000002", "summary");
-  assert.throws(() => latest.parseListPayload(inconsistent, "new-items", 1), /invalid or inconsistent/);
+  inconsistent.jsonGraph.lists["new-items"][0].summary = fieldRef("80000002", "episodeCount");
+  assert.throws(() => latest.parseListPayload(inconsistent, "new-items", 1), /invalid or incomplete/);
 
   const missingField = payloadFor("new-items", ["80000001"]);
-  delete missingField.jsonGraph.lists["new-items"][0].queue;
+  delete missingField.jsonGraph.lists["new-items"][0].summary;
   assert.throws(() => latest.parseListPayload(missingField, "new-items", 1), /incomplete/);
 
   const duplicate = payloadFor("new-items", ["80000001", "80000001"]);
-  assert.throws(() => latest.parseListPayload(duplicate, "new-items", 2), /invalid or duplicate/);
+  assert.throws(() => latest.parseListPayload(duplicate, "new-items", 2), /duplicate/);
+});
+
+test("accepts a direct Falcor video reference or a summary reference for a newly released movie", () => {
+  const payload = payloadFor("movies", ["81000000", "81000001"]);
+  payload.jsonGraph.lists.movies[0] = { $type: "ref", value: ["videos", 81000000] };
+  assert.deepEqual(latest.parseListPayload(payload, "movies", 2), ["81000000", "81000001"]);
+});
+
+test("uses unambiguous release metadata on a direct Latest load without the legacy row marker", () => {
+  const doc = fakeDocument();
+  doc.querySelector = () => null;
+  doc.location.pathname = "/latest";
+  doc.defaultView = { performance: {
+    getEntriesByType: () => [{ name: "https://www.netflix.com/latest" }]
+  } };
+  assert.equal(latest.discoverLatestListId(doc), "latest-list-1");
+  doc.defaultView.performance.getEntriesByType = () => [{ name: "https://www.netflix.com/browse" }];
+  assert.throws(() => latest.discoverLatestListId(doc), /was not found/);
+  doc.defaultView.performance.getEntriesByType = () => [{ name: "https://www.netflix.com/latest" }];
+  doc.scripts.push({ textContent: 'netflix.falcorCache={"lists":{"other":{"componentSummary":{"$type":"atom","value":{"context":"windowedNewReleases","length":2}}}}};' });
+  assert.throws(() => latest.discoverLatestListId(doc), /inconsistent/);
 });
 
 test("semantic hashes are FNV-style, valid, and independent of item order", () => {

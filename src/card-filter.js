@@ -12,6 +12,7 @@
   const HOST_ID = "nch-card-filter-host";
   const LATEST_REQUEST_TIMEOUT_MS = 20_000;
   const LATEST_RETRY_DELAY_MS = 30_000;
+  const RELEASE_RECHECK_MS = 60 * 60 * 1000;
   const CARD_LINK_SELECTOR = 'a[href*="jbv="], a[href*="/watch/"], a[href*="/title/"]';
   const CARD_TITLE_TEXT_SELECTOR = cardLayout?.TITLE_TEXT_SELECTORS?.join(",") || "";
   const CARD_TITLE_IMAGE_SELECTOR = cardLayout?.TITLE_IMAGE_SELECTOR || "";
@@ -56,6 +57,7 @@
     uiLanguage: uiI18n.DEFAULT_UI_LANGUAGE,
     filter: rules.normalizeFilter(rules.DEFAULT_CARD_FILTER),
     indexes: {},
+    pendingCatalogRecords: new Map(),
     videoIdMap: metadataChannel.getMap(),
     loadSequence: 0,
     previousHref: location.href,
@@ -92,7 +94,11 @@
     latestCatalogBarrier: null,
     latestSyncSequence: 0,
     latestProcessedHash: null,
-    pendingLatestIds: new Set()
+    memberScope: null,
+    cacheGeneration: null,
+    releaseWindow: null,
+    hasUnresolvedRelease: false,
+    nextCatalogCheck: 0
   };
   const uiLanguageController = uiI18n.createUiLanguageController(
     state.uiLanguage,
@@ -283,6 +289,30 @@
     );
   }
 
+  function hasRecentReleaseSignal(root, links) {
+    if (root.closest('[data-list-context="windowedNewReleases"], [data-list-context="windowedComingSoon"]')) {
+      return true;
+    }
+    return links.some((link) => {
+      const href = link.getAttribute("href") || link.href;
+      if (!href?.includes("tctx=")) {
+        return false;
+      }
+      try {
+        const url = new URL(href, location.href);
+        if (url.origin !== location.origin) {
+          return false;
+        }
+        // URLSearchParams decodes the outer query; Netflix encodes the
+        // artwork and BADGE segments a second time inside the tracking field.
+        const tracking = decodeURIComponent(url.searchParams.get("tctx") || "");
+        return /(?:^|,)BADGE\|(?:recently\.added|newcontent:new\.(?:episode|season)(?:\.watch\.now)?)\|/.test(tracking);
+      } catch {
+        return false;
+      }
+    });
+  }
+
   function collectCards() {
     const cards = new Map();
     const identityCache = new WeakMap();
@@ -319,6 +349,7 @@
 
       const rootIdentity = identitiesWithin(root, identityCache);
       let titleId = null;
+      let watchCandidateId = null;
       if (rootIdentity.explicitIds.size) {
         const canonicalExplicitIds = new Set(
           Array.from(rootIdentity.explicitIds, (id) => state.videoIdMap.get(id) || id)
@@ -326,20 +357,26 @@
         if (canonicalExplicitIds.size === 1) {
           titleId = Array.from(canonicalExplicitIds)[0];
         }
-      } else if (rootIdentity.explicitIds.size === 0 && rootIdentity.watchIds.size === 1) {
+      } else if (rootIdentity.watchIds.size === 1) {
         const watchId = Array.from(rootIdentity.watchIds)[0];
         titleId = state.videoIdMap.get(watchId)
           || (config.isMovieOnlyPath(location.pathname) ? watchId : null);
+        if (!titleId) {
+          watchCandidateId = watchId;
+        }
       }
 
       if (!cards.has(root)) {
+        const cardLinks = cardLinksWithin(root);
         cards.set(root, {
           root,
           scope,
           titleId,
+          watchCandidateId,
+          isRecent: hasRecentReleaseSignal(root, cardLinks),
           title: cardLayout.extractCardTitle(
             root,
-            cardLinksWithin(root),
+            cardLinks,
             config.normalizeTitle
           )
         });
@@ -424,6 +461,7 @@
 
   function applyFilter() {
     clearAppliedState();
+    state.hasUnresolvedRelease = false;
 
     if (!state.filter.enabled || !isCardRoute()) {
       metadataChannel.request([]);
@@ -433,21 +471,28 @@
 
     const collection = collectCards();
     const cards = collection.cards;
+    const recentIds = new Set();
+    for (const card of cards) {
+      const id = card.titleId || card.watchCandidateId;
+      if (card.isRecent && id) recentIds.add(id);
+    }
+    const windowIds = config.isCatalogFresh(state.releaseWindow?.capturedAt) ? state.releaseWindow.ids : null;
     let matched = 0;
     let hidden = 0;
     let marked = 0;
     let unknown = 0;
 
     for (const card of cards) {
-      const latestRowAwaitingVerification = onLatestRoute()
-        && !state.latestProcessedHash
-        && Boolean(card.root.closest?.('[data-list-context="windowedNewReleases"]'));
-      const result = latestRowAwaitingVerification
-        || (onLatestRoute() && card.titleId && state.pendingLatestIds.has(card.titleId))
-        ? { state: rules.UNKNOWN, matchedLanguages: [] }
-        : (card.titleId
-          ? rules.evaluateTitle(card.titleId, state.filter, state.indexes, card.title)
-          : rules.evaluateTitle("", state.filter, state.indexes, card.title));
+      const result = rules.evaluateTitle(
+        card.titleId, state.filter, state.indexes, card.title, card.watchCandidateId
+      );
+      // The subtitle directory can lag the release row, including after a successful crawl.
+      const id = card.titleId || card.watchCandidateId;
+      const recent = card.isRecent || recentIds.has(id) || windowIds?.has(id);
+      if (recent && result.state !== rules.MATCH) {
+        result.state = rules.UNKNOWN;
+        state.hasUnresolvedRelease = true;
+      }
       const display = rules.resolveCardDisplay(result.state, state.filter);
       card.root.dataset.nchCardFilterState = result.state;
 
@@ -498,6 +543,9 @@
         counts,
         state.cacheMode === "cached" ? "pageCachedSuffix" : ""
       );
+    }
+    if (state.hasUnresolvedRelease && !state.loading) {
+      checkCatalogAge();
     }
   }
 
@@ -595,10 +643,12 @@
     indexes = {},
     errors = [],
     retryAttempt = 0,
-    suppressAutomaticRetry = false
+    suppressAutomaticRetry = false,
+    minimumBuiltAt = null
   } = {}) {
     state.indexes = indexes;
     state.loading = false;
+    state.nextCatalogCheck = Date.now() + RELEASE_RECHECK_MS;
     state.cacheMode = "none";
     observer.disconnect();
     applyFilter();
@@ -623,7 +673,7 @@
     state.retryTimer = window.setTimeout(() => {
       state.retryTimer = null;
       if (state.filter.enabled && isCardRoute()) {
-        rebuildIndexes({ retryAttempt: retryAttempt + 1 });
+        rebuildIndexes({ retryAttempt: retryAttempt + 1, minimumBuiltAt });
       }
     }, delay);
   }
@@ -644,35 +694,45 @@
     state.abortController = abortController;
     const sequence = state.loadSequence + 1;
     state.loadSequence = sequence;
-    state.indexes = {};
+    state.pendingCatalogRecords.clear();
     state.loading = false;
     state.cacheMode = "none";
     scheduleApply();
 
     state.routeActive = isCardRoute();
     if (!state.filter.enabled || !state.routeActive) {
+      state.indexes = {};
       setStatus("disabled", "");
       scheduleLatestSync();
       return statusSnapshot({ started: false });
     }
 
     const selected = rules.getSelectedLanguages(state.filter);
-    if (onLatestRoute() && !skipLatestSync && !state.latestProcessedHash) {
-      setLocalizedStatus("loading", "pageLoadingCatalogs", {
-        ready: 0,
-        total: selected.length
-      });
-      scheduleLatestSync();
-      return statusSnapshot({ started: true });
-    }
     const ready = new Set();
     const cached = new Set();
     const languageErrors = [];
     state.loading = true;
     setLocalizedStatus("loading", "pageLoadingCatalogs", { ready: 0, total: selected.length });
 
+    const previousIndexes = state.indexes;
+    state.indexes = {};
     try {
+      const context = catalog.extractMemberContext(document);
+      if (context.scope !== state.memberScope) {
+        state.releaseWindow = null;
+        state.cacheGeneration = null;
+        state.memberScope = context.scope;
+      } else if (!force) {
+        // Keep confirmed badges visible while the selected catalogs are being refreshed.
+        for (const code of selected) {
+          if (previousIndexes[code]) {
+            state.indexes[code] = { ...previousIndexes[code], complete: false };
+          }
+        }
+      }
+      hydrateReleaseWindow(sequence);
       const indexes = await catalog.loadIndexes(selected, {
+        context,
         force,
         minimumBuiltAt,
         minimumBuiltAtCodes,
@@ -716,8 +776,9 @@
         return statusSnapshot({ started: false });
       }
 
-      state.indexes = indexes;
+      state.indexes = mergePendingCatalogRecords(indexes);
       state.loading = false;
+      state.nextCatalogCheck = 0;
       state.cacheMode = selected.length > 0 && cached.size === selected.length
         ? "cached"
         : "updated";
@@ -726,14 +787,12 @@
           indexes,
           errors: languageErrors,
           retryAttempt,
+          minimumBuiltAt,
           suppressAutomaticRetry: latestOwnsRetry
         });
         return statusSnapshot({ catalogsReady: false });
       }
       scheduleApply();
-      if (!skipLatestSync) {
-        scheduleLatestSync();
-      }
       const persistedCodes = selected.filter((code) => (
         indexes[code]?.complete === true
         && indexes[code]?.uncached !== true
@@ -746,12 +805,18 @@
     } catch (error) {
       if (state.loadSequence === sequence) {
         completeFailedLoad({
+          indexes: mergePendingCatalogRecords(state.indexes),
           errors: [error],
           retryAttempt,
+          minimumBuiltAt,
           suppressAutomaticRetry: latestOwnsRetry
         });
       }
       return statusSnapshot({ catalogsReady: false });
+    } finally {
+      if (!skipLatestSync && state.loadSequence === sequence) {
+        scheduleLatestSync();
+      }
     }
   }
 
@@ -773,7 +838,7 @@
     return rules.getSelectedLanguages(filter).slice().sort().join(",");
   }
 
-  function invalidateLatestSync({ clearPending = true } = {}) {
+  function invalidateLatestSync() {
     state.latestSyncSequence += 1;
     state.latestProcessedHash = null;
     state.latestAbortController?.abort();
@@ -786,8 +851,41 @@
     window.clearTimeout(state.latestSyncTimer);
     state.latestSyncTimer = null;
     state.latestSyncTimerDueAt = null;
-    if (clearPending) {
-      state.pendingLatestIds.clear();
+  }
+
+  function rememberReleases(snapshot) {
+    if (!snapshot || snapshot.scope !== state.memberScope
+      || snapshot.generation !== state.cacheGeneration || !config.isCatalogFresh(snapshot.capturedAt)
+      || snapshot.capturedAt < (state.releaseWindow?.capturedAt || 0)) {
+      return;
+    }
+    state.releaseWindow = { capturedAt: snapshot.capturedAt, ids: new Set(snapshot.ids) };
+    scheduleApply();
+  }
+
+  function checkCatalogAge() {
+    if (document.hidden || !state.filter.enabled || !isCardRoute()
+      || state.loading || state.latestSyncInProgress || state.retryTimer
+      || state.localCacheRefreshActive || state.cacheRebuildTimer || state.storageRebuildTimer) {
+      return;
+    }
+    const now = Date.now();
+    if (onLatestRoute() && state.latestProcessedHash
+      && now - (state.releaseWindow?.capturedAt || 0) >= RELEASE_RECHECK_MS) {
+      invalidateLatestSync();
+      scheduleLatestSync();
+    }
+    if (now < state.nextCatalogCheck) {
+      return;
+    }
+    const minimum = state.hasUnresolvedRelease ? now - RELEASE_RECHECK_MS + 1 : null;
+    const due = rules.getSelectedLanguages(state.filter).some(code => {
+      const index = state.indexes[code];
+      return !index?.complete || !config.isCatalogFresh(index.builtAt, now)
+        || (minimum !== null && index.builtAt < minimum);
+    });
+    if (due) {
+      rebuildIndexes({ minimumBuiltAt: minimum });
     }
   }
 
@@ -894,6 +992,10 @@
         return;
       }
       state.latestBackoffUntil = 0;
+      if (state.memberScope === context.scope) {
+        state.cacheGeneration = stored.generation;
+        rememberReleases(snapshot);
+      }
 
       const selected = state.filter.enabled
         ? rules.getSelectedLanguages(state.filter)
@@ -907,9 +1009,19 @@
         sameSet
         && missingLanguages.length === 0
       ) {
+        if (!config.isCatalogFresh(current.capturedAt)
+          || snapshot.capturedAt - current.capturedAt >= RELEASE_RECHECK_MS) {
+          const commit = await chrome.runtime.sendMessage({
+            type: "NCH_COMMIT_LATEST_SNAPSHOT", scope: context.scope, generation: stored.generation,
+            expectedSnapshot: current, snapshot: { ...current, capturedAt: snapshot.capturedAt }
+          });
+          if (sequence !== state.latestSyncSequence) return;
+          if (!commit?.ok) {
+            scheduleLatestRetry();
+            return;
+          }
+        }
         state.latestProcessedHash = signature;
-        state.pendingLatestIds.clear();
-        await rebuildIndexes({ skipLatestSync: true });
         return;
       }
       if (state.latestProcessedHash === signature && sameSet) {
@@ -949,7 +1061,6 @@
           );
         if (passiveCommittedOrWonRace) {
           state.latestProcessedHash = signature;
-          state.pendingLatestIds.clear();
         } else {
           scheduleLatestRetry();
         }
@@ -981,16 +1092,12 @@
         }
         if (reducedCommit?.ok) {
           state.latestProcessedHash = signature;
-          state.pendingLatestIds.clear();
-          await rebuildIndexes({ skipLatestSync: true });
         } else {
           scheduleLatestRetry();
         }
         return;
       }
 
-      state.pendingLatestIds = new Set(sameSet ? [] : difference.added);
-      scheduleApply();
       const sameBarrier = state.latestCatalogBarrier?.hash === snapshot.hash
         && state.latestCatalogBarrier?.evidence === transitionEvidence;
       if (!sameBarrier) {
@@ -1029,7 +1136,6 @@
           // Fail open for the remainder of this route visit. Re-entering
           // /latest resets the bounded retry budget and tries again.
           state.latestProcessedHash = signature;
-          state.pendingLatestIds.clear();
           state.latestCatalogBarrier = null;
           scheduleApply();
           return;
@@ -1090,16 +1196,10 @@
       }
       state.latestCatalogBarrier = null;
       state.latestProcessedHash = signature;
-      state.pendingLatestIds.clear();
       scheduleApply();
-    } catch (error) {
+    } catch {
       if (sequence === state.latestSyncSequence && onLatestRoute()) {
-        if (latestCatalog.isPageNotReadyError?.(error)) {
-          state.latestBackoffUntil = 0;
-          scheduleLatestSync(700);
-        } else {
-          scheduleLatestRetry();
-        }
+        scheduleLatestRetry();
       }
     } finally {
       window.clearTimeout(latestTimeoutTimer);
@@ -1121,37 +1221,111 @@
     }
   }
 
-  chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (
-      areaName === "local"
-      && changes[config.CATALOG_CACHE_KEY]
-    ) {
-      const cacheChange = changes[config.CATALOG_CACHE_KEY];
-      const previousGeneration = cacheChange?.oldValue?.generation;
-      const generation = cacheChange?.newValue?.generation;
-      if (cacheChange && previousGeneration == null && generation === 0) {
+  function rememberStoredReleases(snapshot) {
+    if (latestCatalog.validSnapshot(snapshot, state.memberScope, state.cacheGeneration)
+      && latestCatalog.validTransitionEvidence(snapshot.epochEvidence, snapshot)) {
+      rememberReleases(snapshot);
+    }
+  }
+
+  async function hydrateReleaseWindow(sequence) {
+    const scope = state.memberScope;
+    if (!scope) return;
+    try {
+      const stored = await chrome.runtime.sendMessage({ type: "NCH_GET_LATEST_SNAPSHOT", scope });
+      if (sequence !== state.loadSequence || scope !== state.memberScope || !stored?.ok
+        || !Number.isInteger(stored.generation) || stored.generation < 0
+        || (state.cacheGeneration !== null && state.cacheGeneration !== stored.generation)) {
         return;
       }
-      if (
-        cacheChange
-        && (state.localCacheRefreshActive || generation === state.selfRefreshGeneration)
-      ) {
-        return;
-      }
+      state.cacheGeneration = stored.generation;
+      rememberStoredReleases(stored.snapshot);
+    } catch {
+      // Browsing and the selected subtitle directories work without a Latest snapshot.
+    }
+  }
 
-      if (cacheChange && previousGeneration !== generation) {
-        invalidateLatestSync();
-      }
+  function handleCacheGenerationChange(change) {
+    const meta = change.newValue;
+    const generation = meta?.version === 2 && Number.isInteger(meta.generation) && meta.generation >= 0
+      ? meta.generation : null;
+    const initialized = change.oldValue?.generation == null && generation === 0
+      && (state.cacheGeneration === null || state.cacheGeneration === 0);
+    if (state.cacheGeneration !== generation) {
+      state.releaseWindow = null;
+      state.cacheGeneration = generation;
+    }
+    if (initialized || (generation !== null && generation === state.selfRefreshGeneration)) return;
 
-      state.abortController?.abort();
-      state.indexes = {};
-      state.loading = false;
-      scheduleApply();
-      window.clearTimeout(state.cacheRebuildTimer);
+    invalidateLatestSync();
+    state.loadSequence++;
+    state.pendingCatalogRecords.clear();
+    state.abortController?.abort();
+    state.indexes = {};
+    state.loading = false;
+    state.nextCatalogCheck = 0;
+    window.clearTimeout(state.retryTimer);
+    state.retryTimer = null;
+    scheduleApply();
+    window.clearTimeout(state.cacheRebuildTimer);
+    state.cacheRebuildTimer = null;
+    if (!state.localCacheRefreshActive) {
       state.cacheRebuildTimer = window.setTimeout(() => {
         state.cacheRebuildTimer = null;
         rebuildIndexes();
       }, 150);
+    }
+  }
+
+  function mergePendingCatalogRecords(indexes) {
+    for (const [code, record] of state.pendingCatalogRecords) {
+      const current = indexes[code];
+      const builtAt = current?.builtAt || 0;
+      if (record.builtAt > builtAt || (record.builtAt === builtAt
+        && (!current.complete || (record.titlesComplete && !current.titlesComplete)))) {
+        indexes[code] = catalog.cacheRecordToIndex(record);
+      }
+    }
+    state.pendingCatalogRecords.clear();
+    return indexes;
+  }
+
+  function adoptStoredCatalogs(changes) {
+    const scope = state.memberScope;
+    const generation = state.cacheGeneration;
+    if (!scope || generation === null || !state.filter.enabled || !isCardRoute()) return;
+    const latestStore = changes[config.LATEST_SNAPSHOTS_KEY]?.newValue;
+    if (latestStore?.version === 1) {
+      rememberStoredReleases(latestStore.entries?.[scope]);
+    }
+
+    if (state.localCacheRefreshActive) return;
+    const now = Date.now();
+    for (const code of rules.getSelectedLanguages(state.filter)) {
+      const key = catalog.cacheRecordStorageKey(scope, code, generation);
+      const record = changes[key]?.newValue;
+      if (record && record.builtAt >= (state.indexes[code]?.builtAt || 0)
+        && config.isCatalogFresh(record.builtAt, now)
+        && catalog.validCacheRecord(record, code, scope, now, generation)) {
+        if (state.loading) {
+          // Another tab may refresh a language already loaded while we wait for the rest.
+          if (record.builtAt >= (state.pendingCatalogRecords.get(code)?.builtAt || 0)) {
+            state.pendingCatalogRecords.set(code, record);
+          }
+        } else {
+          state.indexes = { ...state.indexes, [code]: catalog.cacheRecordToIndex(record) };
+          scheduleApply();
+        }
+      }
+    }
+  }
+
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === "local") {
+      if (changes[config.CATALOG_CACHE_KEY]) {
+        handleCacheGenerationChange(changes[config.CATALOG_CACHE_KEY]);
+      }
+      adoptStoredCatalogs(changes);
       return;
     }
 
@@ -1282,9 +1456,6 @@
       state.routeActive = nextRouteActive;
       rebuildIndexes();
     } else if (pathnameChanged && nextRouteActive) {
-      // Re-entering /latest must establish its B barrier before any catalog
-      // load. Leaving it aborts an in-flight forced refresh and reloads the
-      // retained indexes shared by the destination page.
       rebuildIndexes();
     } else if (nextRouteActive && state.status.phase === "error") {
       rebuildIndexes();
@@ -1293,6 +1464,10 @@
     }
     scheduleLatestSync();
   }, 700);
+
+  window.addEventListener("focus", checkCatalogAge);
+  document.addEventListener("visibilitychange", checkCatalogAge);
+  window.setInterval(checkCatalogAge, 60_000);
 
   metadataChannel.subscribe((map) => {
     state.videoIdMap = map;

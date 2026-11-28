@@ -132,20 +132,26 @@
     if (hasId(index, titleId)) {
       return MATCH;
     }
-    return index?.complete === true ? NO_MATCH : UNKNOWN;
+    const canExclude = index?.complete === true && index.stale !== true
+      && config.isCatalogFresh(index.builtAt);
+    return canExclude ? NO_MATCH : UNKNOWN;
   }
 
-  function evaluateLanguageIdentity(titleId, title, index) {
+  function evaluateLanguageIdentity(titleId, title, index, watchCandidateId) {
     if (titleId) {
       return evaluateLanguage(String(titleId), index);
     }
-    if (!title) {
-      return UNKNOWN;
-    }
-    if (hasTitle(index, title)) {
+    // A bare watch link can point to an episode. An exact catalog ID confirms
+    // a title, but an absent episode ID says nothing about the parent show.
+    if (watchCandidateId && hasId(index, String(watchCandidateId))) {
       return MATCH;
     }
-    return index?.titlesComplete === true ? NO_MATCH : UNKNOWN;
+    if (title && hasTitle(index, title)) {
+      return MATCH;
+    }
+    // Netflix can display an alias or a season/episode title on a card.
+    // Exhausting catalog names does not establish the card's identity.
+    return UNKNOWN;
   }
 
   function combineOr(states) {
@@ -168,7 +174,7 @@
     return UNKNOWN;
   }
 
-  function evaluateTitle(titleId, filter, indexes = {}, titleName = "") {
+  function evaluateTitle(titleId, filter, indexes = {}, titleName = "", watchCandidateId = null) {
     const normalized = normalizeFilter(filter);
     if (!normalized.enabled) {
       return { state: MATCH, matchedLanguages: [], groupStates: [] };
@@ -182,7 +188,8 @@
         const state = evaluateLanguageIdentity(
           titleId ? String(titleId) : "",
           normalizedTitle,
-          indexes[code]
+          indexes[code],
+          watchCandidateId
         );
         if (state === MATCH) {
           matchedLanguages.push(code);

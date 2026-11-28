@@ -316,7 +316,7 @@ test("keeps a freshly fetched complete index authoritative when only caching fai
   assert.equal(catalog.languageIndexError(index), null);
 });
 
-test("keeps complete cache records until manual refresh for the same profile scope", () => {
+test("retains structurally valid old cache records for positive evidence on refresh failure", () => {
   const now = Date.now();
   const record = {
     version: 5,
@@ -402,7 +402,8 @@ test("a forced refresh rejects its starting cache but accepts a newer concurrent
     catalog.recordMeetsLatestEvidence(
       { ...startingRecord, latestEvidence: LATEST_EVIDENCE },
       snapshotCapturedAt,
-      LATEST_EVIDENCE
+      LATEST_EVIDENCE,
+      snapshotCapturedAt
     ),
     true,
     "tabs verifying the same exact latest set may share the earlier record"
@@ -411,7 +412,8 @@ test("a forced refresh rejects its starting cache but accepts a newer concurrent
     catalog.recordMeetsLatestEvidence(
       { ...startingRecord, latestEvidence: LATEST_EVIDENCE },
       snapshotCapturedAt,
-      OTHER_LATEST_EVIDENCE
+      OTHER_LATEST_EVIDENCE,
+      snapshotCapturedAt
     ),
     false
   );
@@ -488,4 +490,100 @@ test("converts a serialized cache winner back into an authoritative index", () =
   assert.equal(index.complete, true);
   assert.equal(index.titlesComplete, false);
   assert.equal(index.cached, true);
+});
+
+function catalogFixture({ builtAt, ids, failFetch = false, shiftSecondPage = false }) {
+  const config = require("../src/config.js");
+  const document = {
+    documentElement: { lang: "zh-Hant" },
+    scripts: [{ textContent: '{"authURL":"fixture","currentCountry":"TH","user":"user: test"}' }]
+  };
+  const { scope } = catalog.extractMemberContext(document);
+  const key = catalog.cacheRecordStorageKey(scope, "en");
+  const genre = config.LANGUAGES.en.genreId;
+  const cache = {
+    [key]: {
+      version: 5, generation: 0, code: "en", scope, genreId: genre,
+      ids: ["1000"], titles: ["old"], titleSourceCount: 1, complete: true,
+      titlesComplete: true, builtAt, latestEvidence: LATEST_EVIDENCE
+    }
+  };
+  const ranges = [];
+  let writes = 0;
+  const sandbox = {
+    NetflixSubtitleConfig: config, document,
+    location: { origin: "https://www.netflix.com" }, URL, URLSearchParams, AbortController,
+    setTimeout, clearTimeout, setInterval, clearInterval,
+    window: { setTimeout: fn => queueMicrotask(fn) },
+    chrome: {
+      storage: { local: { get: async () => cache } },
+      runtime: {
+        async sendMessage(msg) {
+          switch (msg.type) {
+            case "NCH_GET_CATALOG_CACHE_META": return { ok: true, meta: { version: 2, generation: 0 } };
+            case "NCH_ACQUIRE_CATALOG_FETCH_LEASE": return { ok: true, acquired: true, token: "fixture" };
+            case "NCH_RELEASE_CATALOG_FETCH_LEASE": return { ok: true };
+            case "NCH_WRITE_CATALOG_CACHE_RECORD":
+              cache[key] = msg.record;
+              writes++;
+              return { ok: true, written: true, record: msg.record };
+            default: throw new Error("Unexpected background message " + msg.type);
+          }
+        }
+      }
+    },
+    async fetch(url, request) {
+      const path = JSON.parse(request.body.get("path"));
+      let jsonGraph;
+      if (path[0] === "genres") {
+        const { from, to } = path[3];
+        ranges.push([from, to]);
+        if (failFetch) throw new Error("Catalog unavailable");
+        const su = {};
+        for (let i = from; i <= to; i++) {
+          const id = ids[i - (from > 0 && shiftSecondPage ? 1 : 0)];
+          su[i] = { reference: id ? { $type: "ref", value: ["videos", id] } : { $type: "atom" } };
+        }
+        jsonGraph = { genres: { [genre]: { su } } };
+      } else {
+        jsonGraph = { videos: Object.fromEntries(path[1].map(id => [id, { title: { $type: "atom", value: String(id) } }])) };
+      }
+      return { ok: true, json: async () => ({ paths: [path], jsonGraph }) };
+    }
+  };
+  const source = require("node:fs").readFileSync(require.resolve("../src/netflix-catalog.js"), "utf8");
+  require("node:vm").runInNewContext(source, sandbox);
+  return { load: async () => (await sandbox.NetflixSubtitleCatalog.loadIndexes(["en"], {
+    latestEvidence: LATEST_EVIDENCE
+  })).en, ranges, writeCount: () => writes };
+}
+
+test("refreshes a day-old language catalog even when its Latest evidence still matches", async () => {
+  const ids = Array.from({ length: 201 }, (_, index) => String(1000 + index));
+  const fixture = catalogFixture({ builtAt: Date.now() - catalog.MAX_CATALOG_AGE_MS, ids });
+  const refreshed = await fixture.load();
+  assert.equal(refreshed.complete, true);
+  assert.equal(refreshed.ids.has("1200"), true);
+  assert.deepEqual(fixture.ranges, [[0, 199], [199, 398]]);
+  assert.equal(fixture.writeCount(), 1);
+  assert.equal((await fixture.load()).cached, true);
+  assert.equal(fixture.ranges.length, 2);
+});
+
+test("an expired lookup that fails cannot reuse the old catalog as proof of absence", async () => {
+  const fixture = catalogFixture({ builtAt: Date.now() - catalog.MAX_CATALOG_AGE_MS, ids: [], failFetch: true });
+  const fallback = await fixture.load();
+  assert.equal(fallback.ids.has("1000"), true);
+  assert.equal(fallback.complete, false);
+  assert.equal(fallback.stale, true);
+  assert.equal(fixture.writeCount(), 0);
+});
+
+test("when insertions shift a pagination boundary, keeps positives but rejects negative evidence", async () => {
+  const ids = Array.from({ length: 210 }, (_, index) => String(1000 + index));
+  const fixture = catalogFixture({ builtAt: Date.now() - catalog.MAX_CATALOG_AGE_MS, ids, shiftSecondPage: true });
+  const partial = await fixture.load();
+  assert.equal(partial.ids.has("1000"), true);
+  assert.equal(partial.complete, false);
+  assert.equal(fixture.writeCount(), 0);
 });

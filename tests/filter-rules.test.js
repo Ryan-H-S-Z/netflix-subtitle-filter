@@ -3,11 +3,13 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const rules = require("../src/filter-rules.js");
+const config = require("../src/config.js");
 
 function index(ids, complete = true) {
   return {
     ids: new Set(ids),
     complete,
+    builtAt: Date.now(),
     titles: new Set(),
     titlesComplete: false
   };
@@ -254,7 +256,7 @@ test("matches a whole show by its exact normalized title when no canonical ID is
   );
   assert.equal(
     rules.evaluateTitle("", filter, indexes, "另一部电视剧").state,
-    rules.NO_MATCH
+    rules.UNKNOWN
   );
 });
 
@@ -265,12 +267,45 @@ test("canonical show IDs stay authoritative and incomplete title catalogs fail o
       ids: new Set(["1000"]),
       complete: true,
       titles: new Set(["同名节目"]),
+      builtAt: Date.now(),
       titlesComplete: false
     }
   };
 
   assert.equal(rules.evaluateTitle("2000", filter, indexes, "同名节目").state, rules.NO_MATCH);
   assert.equal(rules.evaluateTitle("", filter, indexes, "其他节目").state, rules.UNKNOWN);
+});
+
+test("a bare watch ID can confirm a catalog title but its absence cannot exclude an episode", () => {
+  const filter = { enabled: true, groups: [["en"], ["zh-hant"]] };
+  const indexes = { en: index(["1000"]), "zh-hant": index(["2000"]) };
+  indexes["zh-hant"].titles.add("localized show");
+
+  const partial = rules.evaluateTitle(null, filter, indexes, "", "1000");
+  assert.equal(partial.state, rules.UNKNOWN);
+  assert.deepEqual(partial.matchedLanguages, ["en"]);
+  const localized = rules.evaluateTitle(null, filter, indexes, "Localized Show", "1000");
+  assert.equal(localized.state, rules.MATCH);
+  assert.deepEqual(localized.matchedLanguages, ["en", "zh-hant"]);
+  assert.equal(rules.evaluateTitle(null, filter, indexes, "", "9000").state, rules.UNKNOWN);
+
+  const canonical = rules.evaluateTitle("2000", filter, indexes, "", "1000");
+  assert.equal(canonical.state, rules.NO_MATCH);
+  assert.deepEqual(canonical.matchedLanguages, ["zh-hant"]);
+});
+
+test("a catalog can exclude a title ID only while its negative evidence is fresh", () => {
+  const filter = { enabled: true, groups: [["en"]] };
+  const fresh = index(["100"]);
+  for (const en of [
+    { ...fresh, builtAt: fresh.builtAt - config.MAX_CATALOG_AGE_MS },
+    { ...fresh, stale: true },
+    { ...fresh, builtAt: undefined }
+  ]) {
+    assert.equal(rules.evaluateTitle("200", filter, { en }).state, rules.UNKNOWN);
+    assert.equal(rules.evaluateTitle("100", filter, { en }).state, rules.MATCH);
+  }
+  assert.equal(rules.evaluateTitle("200", filter, { en: fresh }).state, rules.NO_MATCH);
 });
 
 test("an explicitly empty or invalid rule is disabled instead of silently filtering Chinese", () => {
