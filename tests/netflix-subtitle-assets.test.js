@@ -10,15 +10,17 @@ const movieId = "12345678";
 const cueText = "The fox is asleep.";
 const webvtt = "WEBVTT\nLanguage: en\n\n00:00:01.000 --> 00:00:05.000\n" + cueText + "\n";
 const subtitleUrl = "https://example.oca.nflxvideo.net/opaque-text-object";
+const opaqueUrl = "https://example.oca.nflxvideo.net/?signed=opaque";
 const mainSource = fs.readFileSync(require.resolve("../src/netflix-subtitle-assets-main.js"), "utf8");
 
-function setup({ player = null, entries = [], text = cueText, content = webvtt, mime = "text/vtt", observedFetch } = {}) {
+function setup({ player = null, entries = [], text = cueText, content = webvtt, mime = "text/vtt", observedFetch, PerformanceObserver } = {}) {
   const listeners = new Set();
   const selectionListeners = new Set();
   const events = [];
   class Xhr extends EventTarget { send() {} }
+  const originalSend = Xhr.prototype.send;
   const win = {
-    URL, TextDecoder, TextEncoder, Event, CustomEvent, fetch: observedFetch, XMLHttpRequest: Xhr,
+    URL, TextDecoder, TextEncoder, Event, CustomEvent, PerformanceObserver, fetch: observedFetch, XMLHttpRequest: Xhr,
     setTimeout: (fn, delay) => setTimeout(fn, delay).unref(),
     dispatchEvent(event) {
       if (event.type === "nch-select-subtitle-track") for (const fn of selectionListeners) fn(event);
@@ -58,7 +60,7 @@ function setup({ player = null, entries = [], text = cueText, content = webvtt, 
     requests.push({ url, options });
     return Promise.resolve(new Response(content, { headers: { "content-type": mime } }));
   }
-  function completeXhr({ url = subtitleUrl, type = "application/octet-stream", responseType = "arraybuffer",
+  function completeXhr({ url = opaqueUrl, type = "application/octet-stream", responseType = "arraybuffer",
     body = webvtt, status = 200, range = "" } = {}) {
     const xhr = new Xhr();
     const bytes = new TextEncoder().encode(body);
@@ -68,7 +70,7 @@ function setup({ player = null, entries = [], text = cueText, content = webvtt, 
     xhr.send();
     xhr.dispatchEvent(new Event("loadend"));
   }
-  return { win, video, tracks, fetch, requests, completeXhr, events };
+  return { win, video, tracks, fetch, requests, completeXhr, events, originalSend };
 }
 
 test("a selected HTML track reads all WebVTT cues and preserves sorted SRT timing", async t => {
@@ -119,15 +121,43 @@ test("a timed-text performance URL requires matching dialogue, time and language
   assert.ok(fixture.requests.every(r => r.url === subtitleUrl));
 });
 
-test("an already loaded caption can be recognized by MIME without reading Netflix's original response", async t => {
-  const original = Promise.resolve({ ok: true, status: 200, url: subtitleUrl, headers: new Headers({ "content-type": "text/vtt" }) });
-  const fixture = setup({ observedFetch: () => original });
-  assert.equal(fixture.win.fetch(subtitleUrl), original);
-  await new Promise(resolve => setImmediate(resolve));
+test("starting playback and listing subtitle languages leave Netflix transports and response bodies untouched", async () => {
+  const response = new Response("video bytes", { headers: { "content-type": "application/octet-stream" } });
+  let clones = 0;
+  response.clone = () => { clones++; throw new Error("The startup response should only be read by Netflix"); };
+  const promise = Promise.resolve(response);
+  const originalFetch = () => promise;
+  const f = setup({ observedFetch: originalFetch });
+  await assets.describe(f.video, movieId);
+  assert.equal(f.win.fetch, originalFetch);
+  assert.equal(f.win.XMLHttpRequest.prototype.send, f.originalSend);
+  assert.equal(f.win.fetch(opaqueUrl), promise);
+  f.completeXhr({ type: "text/xml" });
+  assert.equal(await (await promise).text(), "video bytes");
+  assert.deepEqual(f.events, []);
+  assert.equal(clones, 0);
+});
+
+test("completed opaque XML subtitles remain discoverable through Resource Timing without a player transport hook", async t => {
+  let notify;
+  const originalFetch = () => { throw new Error("Timing observation must not fetch"); };
+  class PerformanceObserver {
+    constructor(callback) { notify = callback; }
+    observe() {}
+  }
+  const fixture = setup({ observedFetch: originalFetch, PerformanceObserver });
+  notify({ getEntries: () => [
+    { name: "https://example.oca.nflxvideo.net/range/0-5000", startTime: 50, contentType: "" },
+    { name: opaqueUrl, startTime: 51, contentType: "text/xml" }
+  ] });
+  assert.equal(fixture.win.fetch, originalFetch);
+  assert.equal(fixture.win.XMLHttpRequest.prototype.send, fixture.originalSend);
   t.mock.method(globalThis, "fetch", fixture.fetch);
-  const result = await assets.load(fixture.video, { watchId: movieId, source: "en", language: "en" });
-  assert.equal(result.cues[0].text, cueText);
-  assert.deepEqual(fixture.requests.map(r => r.url), [subtitleUrl]);
+  const options = { watchId: movieId, source: "en", language: "en" };
+  assert.equal((await assets.load(fixture.video, options)).cues[0].text, cueText);
+  fixture.video.currentTime = 30;
+  assert.equal(await assets.load(fixture.video, options), null);
+  assert.deepEqual(fixture.requests.map(row => row.url), [opaqueUrl, opaqueUrl]);
 });
 
 test("a player track that changes during a response cannot supply cues for the new selection", async t => {
@@ -184,84 +214,83 @@ test("an explicitly identified downloadable matches a whole resource path segmen
   assert.equal(fixture.requests.at(-1).url, root + "111111");
 });
 
-test("an original opaque CDN XHR supplies a full track even after the ResourceTiming buffer fills", async t => {
-  const selected = { bcp47: "en", trackId: "A:0:0;0;en;0;0;0;0;", isImageBased: false };
-  const player = { getMovieId: () => movieId, getTimedTextTrack: () => selected,
-    getTimedTextTrackList: () => [{ bcp47: "th", trackId: "thai" }, { bcp47: "th", trackId: "thai-sdh" }, selected] };
-  const fixture = setup({ player, text: "", entries: Array(250).fill({ name: "https://example.oca.nflxvideo.net/range/1-100",
-    startTime: 1, contentType: "" }) });
-  t.mock.method(globalThis, "fetch", fixture.fetch);
-  const opts = { watchId: movieId, source: "en" };
-  fixture.completeXhr({ url: "https://example.oca.nflxvideo.net/?signed=opaque", type: "text/xml", body: "\uFEFF" + webvtt });
-  assert.deepEqual(fixture.events, ["nch-subtitle-asset-ready"]);
-  assert.deepEqual((await assets.load(fixture.video, opts)).cues, [{ start: 1, end: 5, text: cueText }]);
-  assert.deepEqual(fixture.requests, []);
-  fixture.win.location.pathname = "/watch/98765432";
-  assert.equal(await assets.load(fixture.video, { ...opts, watchId: "98765432" }), null);
+test("an explicitly requested opaque XHR survives a full ResourceTiming buffer and is scoped to its title", async () => {
+  const f = switchingFixture((state, track) => {
+    if (track === state.en) state.completeXhr({ type: "text/xml", body: "\uFEFF" + webvtt });
+  }, { entries: Array(250).fill({ name: "https://example.oca.nflxvideo.net/range/1-100", startTime: 1, contentType: "" }) });
+  const file = await assets.loadSecondary(f.video, { watchId: movieId, language: "en", trackId: "en" });
+  assert.deepEqual(file.cues, [{ start: 1, end: 5, text: cueText }]);
+  assert.deepEqual(f.events, ["nch-subtitle-asset-ready"]);
+  assert.equal(f.win.XMLHttpRequest.prototype.send, f.originalSend);
+  assert.deepEqual(f.requests, []);
+  f.win.location.pathname = "/watch/98765432";
+  assert.equal(await assets.load(f.video, { watchId: "98765432", source: "en" }), null);
 });
 
-test("two variants of one language require unique timed dialogue in a captured file", async t => {
-  const active = { trackId: "en-sdh", bcp47: "en" };
-  const player = { getMovieId: () => movieId, getTimedTextTrack: () => active,
-    getTimedTextTrackList: () => [active, { trackId: "en", bcp47: "en" }] };
-  const fixture = setup({ player });
-  t.mock.method(globalThis, "fetch", fixture.fetch);
+test("two conflicting captures for the same requested track cannot be chosen by language alone", async () => {
+  const f = switchingFixture((state, track) => {
+    if (track === state.sdh) {
+      state.completeXhr();
+      state.completeXhr({ body: webvtt + "\n00:01:02.000 --> 00:01:05.000\nAnother line\n" });
+    }
+  });
   const reasons = [];
-  const opts = { watchId: movieId, source: "en", onDiagnostic: code => reasons.push(code) };
-  fixture.completeXhr();
-  assert.equal((await assets.load(fixture.video, opts)).language, "en");
-  fixture.video.currentTime = 20;
-  assert.equal(await assets.load(fixture.video, opts), null);
+  assert.equal(await assets.loadSecondary(f.video, { watchId: movieId, source: "en", trackId: "en-sdh",
+    onDiagnostic: code => reasons.push(code) }), null);
   assert.deepEqual(reasons, ["identity_mismatch"]);
-  fixture.video.currentTime = 2;
-  fixture.completeXhr({ body: webvtt + "\n00:01:02.000 --> 00:01:05.000\nAnother line\n" });
-  assert.equal(await assets.load(fixture.video, opts), null);
-  assert.equal(reasons.at(-1), "identity_mismatch");
-  fixture.video.closest = () => null;
-  assert.equal(await assets.load(fixture.video, opts), null);
-  assert.equal(reasons.at(-1), "needs_dialogue");
-  assert.deepEqual(fixture.requests, []);
+  assert.deepEqual(f.requests, []);
 });
 
-test("Netflix's localized Off menu entry can share Thai language without being a second Thai track", async () => {
-  const thai = { bcp47: "th", trackId: "thai-dialogue", displayName: "泰語" };
-  const off = { bcp47: "th", trackId: "thai-off-row", displayName: "關閉", isNoneTrack: false };
-  let active = thai;
-  const fixture = setup({ text: "", player: { getMovieId: () => movieId, getTimedTextTrack: () => active,
-    getTimedTextTrackList: () => [off, thai, { bcp47: "en", trackId: "en" }] } });
-  fixture.completeXhr({ body: webvtt.replace("Language: en", "Language: th") });
-  assert.equal((await assets.load(fixture.video, { watchId: movieId, source: "th" })).language, "th");
-  active = off;
-  assert.equal((await assets.describe(fixture.video, movieId)).currentLanguage, "");
-  assert.equal(await assets.load(fixture.video, { watchId: movieId, source: "th" }), null);
+test("Netflix's localized Off row can share Thai language without counting as an additional Thai subtitle", async () => {
+  const f = switchingFixture((state, track) => {
+    if (track === state.th) state.completeXhr({ body: webvtt.replace("Language: en", "Language: th") });
+  });
+  assert.equal((await assets.loadSecondary(f.video, { watchId: movieId, source: "th" })).language, "th");
+  assert.equal(f.active, f.off);
+  const meta = await assets.describe(f.video, movieId);
+  assert.equal(meta.currentLanguage, "");
+  assert.equal(meta.tracks.filter(track => track.language === "th").length, 1);
 });
 
-test("media, partial byte ranges, foreign hosts and unrecognized bytes cannot be captured", async () => {
-  const fixture = setup();
-  fixture.completeXhr({ type: "video/mp4" });
-  fixture.completeXhr({ body: "<html>Sign in</html>" });
-  fixture.completeXhr({ status: 206, range: "bytes 0-20/999" });
-  fixture.completeXhr({ url: "https://example.org/random" });
-  fixture.completeXhr({ body: "x".repeat(4 * 1024 * 1024 + 1) });
-  assert.deepEqual(fixture.events, []);
-  const reasons = [];
-  assert.equal(await assets.load(fixture.video, { source: "en", watchId: movieId, onDiagnostic: code => reasons.push(code) }), null);
-  assert.deepEqual(reasons, ["no_link"]);
+test("media, partial byte ranges, foreign hosts and unrecognized bytes cannot be captured even during a subtitle switch", async () => {
+  const f = switchingFixture((state, track) => {
+    if (track !== state.en) return;
+    state.completeXhr({ type: "video/mp4" });
+    state.completeXhr({ body: "<html>Sign in</html>" });
+    state.completeXhr({ status: 206, range: "bytes 0-20/999" });
+    state.completeXhr({ url: "https://example.org/random" });
+    state.completeXhr({ url: "https://example.oca.nflxvideo.net/range/20-25" });
+    state.completeXhr({ body: "x".repeat(4 * 1024 * 1024 + 1) });
+    state.completeXhr({ type: "text/xml" });
+  });
+  assert.equal((await assets.loadSecondary(f.video, { source: "en", watchId: movieId })).language, "en");
+  assert.deepEqual(f.events, ["nch-subtitle-asset-ready"]);
 });
 
-test("an opaque generic Fetch response can supply its original caption bytes and leave the page body readable", async t => {
+test("an explicit subtitle switch can read a Fetch caption without cloning adjacent video segments", async () => {
   const response = new Response(webvtt, { headers: { "content-type": "application/octet-stream" } });
-  Object.defineProperty(response, "url", { value: subtitleUrl });
-  const original = Promise.resolve(response);
-  const fixture = setup({ observedFetch: () => original });
-  const promise = fixture.win.fetch(subtitleUrl);
-  assert.equal(promise, original);
-  assert.equal(await (await promise).text(), webvtt);
-  await new Promise(resolve => setImmediate(resolve));
-  t.mock.method(globalThis, "fetch", fixture.fetch);
-  assert.equal((await assets.load(fixture.video, { watchId: movieId, source: "en", language: "en" })).language, "en");
-  assert.equal(fixture.events.length, 1);
-  assert.equal(fixture.requests.length, 0);
+  Object.defineProperty(response, "url", { value: opaqueUrl });
+  const video = new Response("original movie bytes", { headers: { "content-type": "application/octet-stream" } });
+  Object.defineProperty(video, "url", { value: "https://example.oca.nflxvideo.net/range/1-500" });
+  let mediaClones = 0;
+  video.clone = () => { mediaClones++; throw new Error("Never clone media streams"); };
+  const captionPromise = Promise.resolve(response), videoPromise = Promise.resolve(video);
+  function originalFetch(url) { return url === opaqueUrl ? captionPromise : videoPromise; }
+  let pageText, pageVideo, returnedPromise;
+  const f = switchingFixture((state, track) => {
+    if (track !== state.en) return;
+    returnedPromise = state.win.fetch(opaqueUrl);
+    pageText = returnedPromise.then(result => result.text());
+    pageVideo = state.win.fetch(video.url).then(result => result.text());
+  }, { observedFetch: originalFetch });
+  assert.equal((await assets.loadSecondary(f.video, { watchId: movieId, source: "en" })).language, "en");
+  assert.equal(returnedPromise, captionPromise);
+  assert.equal(await pageText, webvtt);
+  assert.equal(await pageVideo, "original movie bytes");
+  assert.equal(mediaClones, 0);
+  assert.equal(f.win.fetch, originalFetch);
+  assert.equal(f.win.XMLHttpRequest.prototype.send, f.originalSend);
+  assert.equal(f.requests.length, 0);
 });
 
 test("a second official subtitle reads its exact inactive descriptor and lists image tracks for the official picker", async t => {
@@ -297,7 +326,7 @@ test("a fully loaded inactive native track supplies its complete cue list withou
   assert.equal(fixture.requests.length, 0);
 });
 
-function switchingFixture(onSelect) {
+function switchingFixture(onSelect, options = {}) {
   const off = { trackId: "off", displayName: "關閉", bcp47: "th", isNoneTrack: false };
   const en = { trackId: "en", displayName: "English", bcp47: "en" };
   const sdh = { trackId: "en-sdh", displayName: "English [CC]", bcp47: "en" };
@@ -305,14 +334,16 @@ function switchingFixture(onSelect) {
   const state = { active: off, calls: [], off, en, sdh, th };
   const player = { getMovieId: () => movieId, getTimedTextTrack: () => state.active, getTimedTextTrackList: () => [off, en, sdh, th],
     setTimedTextTrack(track) { state.calls.push(track.trackId); state.active = track; onSelect?.(state, track); } };
-  Object.assign(state, setup({ player, text: "Unrelated primary dialogue." }));
+  Object.assign(state, setup({ player, text: "Unrelated primary dialogue.", ...options }));
   return state;
 }
 
 test("a captured inactive Thai file is reused without disturbing an English primary subtitle", async () => {
-  const f = switchingFixture();
-  f.active = f.th;
-  f.completeXhr({ body: webvtt.replace("Language: en", "Language: th") });
+  const f = switchingFixture((state, track) => {
+    if (track === state.th) state.completeXhr({ body: webvtt.replace("Language: en", "Language: th") });
+  });
+  assert.equal((await assets.loadSecondary(f.video, { watchId: movieId, source: "th" })).language, "th");
+  f.calls.length = 0;
   f.active = f.en;
   assert.equal((await assets.loadSecondary(f.video, { watchId: movieId, source: "th" })).language, "th");
   assert.equal(f.active, f.en);

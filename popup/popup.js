@@ -377,7 +377,7 @@
     source_unsupported: "translationNoSource", source_unavailable: "translationNoSource",
     bulk_unavailable: "translationWholeUnavailable", bulk_invalid: "translationWholeUnavailable",
     bulk_ready: "translationComplete", bulk_buffered: "translationBuffered",
-    auth: "translationAuth", rate_limit: "translationRateLimit", network: "translationNetworkError",
+    auth: "translationAuth", busy: "translationBusy", rate_limit: "translationRateLimit", network: "translationNetworkError",
     no_key: "translationNeedKey", permission: "translationPermissionDenied",
     api: "translationFailed", invalid: "translationFailed"
   };
@@ -417,7 +417,8 @@
         : !hasTranslationKey ? "translationNeedKey" : "translationInactive");
     const progress = !translationMessage && active && translationState.status === "bulk_progress" && translationState.total > 0;
     translationRunStatus.textContent = progress
-      ? t("translationProgress", { done: translationState.done || 0, total: translationState.total })
+      ? t(translationState.inFlight ? "translationBatches" : "translationProgress",
+        { done: translationState.done || 0, total: translationState.total, count: translationState.inFlight })
       : t(key);
   }
 

@@ -215,7 +215,7 @@ test("an interrupted or incomplete stream cannot return partial translations", a
   }
 });
 
-test("in-flight translations are bounded and keep the catalog message queue available", async () => {
+test("a full worker returns busy locally and keeps the catalog message queue available", async () => {
   let finish;
   const w = worker({ fetch: async () => {
     await new Promise(resolve => { pending.push(resolve); finish?.(); });
@@ -225,7 +225,9 @@ test("in-flight translations are bounded and keep the catalog message queue avai
   const batch = Array.from({ length: 4 }, () => w.send());
   const started = new Promise(resolve => { finish = () => { if (pending.length === 4) resolve(); }; });
   await started;
-  assert.deepEqual(await w.send(), { ok: false, error: "rate_limit" });
+  assert.deepEqual(await w.send(), { ok: false, error: "busy" });
+  assert.equal(w.keyReads.length, 4);
+  assert.equal(w.requests.length, 4);
   assert.deepEqual((await w.send({ type: "NCH_GET_CATALOG_CACHE_META" })).meta, { version: 2, generation: 1 });
   pending.forEach(resolve => resolve());
   assert.ok((await Promise.all(batch)).every(result => result.ok));

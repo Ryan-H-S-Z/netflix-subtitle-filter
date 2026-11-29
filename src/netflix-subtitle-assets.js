@@ -179,7 +179,7 @@
 
   async function describe(video, watchId, signal) {
     const doc = video?.ownerDocument;
-    const valid = () => video?.isConnected && !signal?.aborted && /^\d+$/.test(watchId)
+    const valid = () => video?.isConnected && video.readyState !== 0 && !signal?.aborted && /^\d+$/.test(watchId)
       && doc.location.pathname.match(/^\/watch\/(\d+)(?:\/|$)/)?.[1] === String(watchId);
     if (!valid()) return {};
     try {
@@ -359,7 +359,8 @@
     watchId = String(watchId);
     const initialSrc = video?.currentSrc;
     const sameTitle = () => doc?.location.pathname.match(/^\/watch\/(\d+)(?:\/|$)/)?.[1] === watchId;
-    const valid = () => sameTitle() && video.isConnected && video.currentSrc === initialSrc && !signal?.aborted;
+    const valid = () => sameTitle() && video.isConnected && video.readyState !== 0
+      && video.currentSrc === initialSrc && !signal?.aborted;
     const fail = reason => { try { onDiagnostic?.(reason); } catch {} return null; };
     if (!win || !valid()) return null;
     const meta = await describe(video, watchId, signal);

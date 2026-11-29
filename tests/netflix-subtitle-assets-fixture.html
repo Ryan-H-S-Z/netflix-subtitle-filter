@@ -21,7 +21,9 @@
     const id = "83094092";
     const english = { bcp47: "en", trackId: "A:0:0;0;en;0;0;0;0;", isImageBased: false };
     const thai = { bcp47: "th", trackId: "th-dialogue", displayName: "泰語", isImageBased: false };
-    const player = { getMovieId: () => id, getTimedTextTrack: () => english,
+    let active = thai;
+    const player = { getMovieId: () => id, getTimedTextTrack: () => active,
+      setTimedTextTrack(next) { active = next; if (next === english) window.dispatchEvent(new Event("fixture-english-selected")); },
       getTimedTextTrackList: () => [{ ...thai, trackId: "th-off", displayName: "關閉", isNoneTrack: false }, thai, english] };
     window.netflix = { appContext: { state: { playerApp: { getAPI: () => ({ videoPlayer: {
       getAllPlayerSessionIds: () => ["watch"], getVideoPlayerBySessionId: () => player
@@ -56,11 +58,13 @@
         responseURL: "https://example.oca.nflxvideo.net/?opaque=fixture" });
       let events = 0;
       window.addEventListener("nch-subtitle-asset-ready", () => { events++; });
-      xhr.send();
-      xhr.dispatchEvent(new Event("loadend"));
+      window.addEventListener("fixture-english-selected", () => {
+        xhr.send();
+        xhr.dispatchEvent(new Event("loadend"));
+      }, { once: true });
       const video = { isConnected: true, ownerDocument: document, currentTime: 0, currentSrc: "blob:fixture",
         closest: () => null, querySelectorAll: () => [] };
-      const file = await NetflixSubtitleAssets.load(video, { watchId: "83094092", source: "en" });
+      const file = await NetflixSubtitleAssets.loadSecondary(video, { watchId: "83094092", source: "en" });
       output.value = parserPassed && events === 1 && file?.language === "en" && file.cues.length === 1045
         && file.cues[0].start === 39.54 && file.cues.at(-1).end === 5305.71 ? "Passed" : "Failed";
     } catch (error) { output.value = "Failed " + error.message; }

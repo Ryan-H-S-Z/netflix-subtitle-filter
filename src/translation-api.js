@@ -184,7 +184,7 @@
   async function translateCues(message, sender) {
     if (!isPlaybackSender(sender)) return { ok: false, error: "permission" };
     if (!validBatch(message)) return { ok: false, error: "invalid" };
-    if (activeRequests >= MAX_CONCURRENT_REQUESTS) return { ok: false, error: "rate_limit" };
+    if (activeRequests >= MAX_CONCURRENT_REQUESTS) return { ok: false, error: "busy" };
     activeRequests++;
     try {
       const { openaiTranslationKey } = await chrome.storage.session.get("openaiTranslationKey");

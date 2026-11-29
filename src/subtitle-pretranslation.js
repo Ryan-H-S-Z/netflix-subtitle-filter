@@ -6,7 +6,11 @@
 })(globalThis, function createPretranslationTools(parser) {
   "use strict";
 
+  const MAX_PARALLEL_BATCHES = 2;
+  const PLAYHEAD_BATCH_SECONDS = 60;
+
   function createController({ loadFile, translate, now = Date.now }) {
+    let inFlight = 0;
     let job = null;
     let active = false;
     let finishedAI = null;
@@ -35,9 +39,22 @@
       }
       if (!rows.length) return false;
       rows.sort((a, b) => a.start - b.start || a.end - b.end);
+      const fileLanguage = language || state.language;
+      if (state.recheckSource) {
+        // "Current" may refer to a different Netflix track after a stop. Reuse
+        // completed and in-flight batches only if the full source still matches.
+        state.recheckSource = false;
+        if (state.language === fileLanguage && rows.length === state.rows.length && rows.every((row, i) =>
+          row.start === state.rows[i].start && row.end === state.rows[i].end && row.text === state.rows[i].text)) return true;
+      }
       state.rows = rows;
       state.imageTrack = imageTrack;
-      state.language = language || state.language;
+      state.language = fileLanguage;
+      state.done = 0;
+      state.error = "";
+      if (state.kind === "ai") {
+        state.queue = { remaining: [{ start: 0, end: rows.length }], retry: [], pending: 0, availableAt: 0 };
+      }
       let end = 0;
       for (const row of rows) {
         end = Math.max(end, row.end);
@@ -47,7 +64,7 @@
     }
 
     function probe(state) {
-      if (state.request || state.rows.length || state.error || now() < state.nextAttempt) return;
+      if (state.request || (state.rows.length && !state.recheckSource) || state.error || now() < state.nextAttempt) return;
       const element = Array.from(state.video.querySelectorAll?.("track[src]") || [])
         .find(node => state.track && node.track === state.track && node.readyState === 2);
       if (element && install(state, element.track.cues, element.srclang || state.language)) return;
@@ -64,7 +81,9 @@
         trackId: state.trackId, allowImages: state.kind === "official", watchId: state.watchId, signal: request.signal,
         onDiagnostic: reason => { if (state === job && !request.signal.aborted) state.reason = reason; }
       })).then(file => {
-        if (state === job && !request.signal.aborted && file) install(state, file.cues, file.language, file.imageTrack);
+        if (state === job && !request.signal.aborted && file && install(state, file.cues, file.language, file.imageTrack)) {
+          schedule(state);
+        }
       }).catch(() => { if (!request.signal.aborted) state.reason = "fetch_failed"; }).finally(() => {
         if (state.request === request) {
           state.request = null;
@@ -73,44 +92,104 @@
       });
     }
 
-    async function sendBatch(state) {
-      const start = state.done;
-      let units = 0;
-      const batch = [];
-      for (let i = start; i < state.rows.length && batch.length < 80; i++) {
-        const text = state.rows[i].text;
-        if (units + text.length > 10000) break;
-        batch.push(text);
-        units += text.length;
+    function locateNextBatch(ranges, rows, time) {
+      const focus = firstCueAtOrAfter(rows, time);
+      for (let index = 0; index < ranges.length; index++) {
+        const range = ranges[index];
+        let start = Math.max(focus, range.start);
+        // A long-running caption can overlap many lines that have already ended.
+        while (start < range.end && rows[start].end <= time) start++;
+        if (start < range.end) return { index, start };
       }
-      const context = state.rows.slice(Math.max(0, start - 2), start).map(row => row.text);
-      while (context.join("").length > 600) context.shift();
-      state.sending = true;
-      try {
-        const response = await translate(batch, state.target, context, { title: state.title, sourceLanguage: state.language || "und" });
-        if (state !== job) return;
-        if (!response?.ok) { state.error = response?.error || "api"; return; }
-        const lines = response.translations;
-        if (!Array.isArray(lines) || lines.length !== batch.length || !lines.every(line => typeof line === "string" && line.trim())) {
-          state.error = "api";
-          return;
-        }
-        lines.forEach((line, i) => { state.rows[start + i].translation = line.trim(); });
-        state.done += lines.length;
-      } catch {
-        if (state === job) state.error = "network";
-      } finally { state.sending = false; }
+      // Everything ahead has been claimed. Backfill any lines skipped by a seek.
+      return { index: 0, start: ranges[0].start };
     }
 
-    function activeRows(rows, time) {
+    function nextBatch(state) {
+      const queue = state.queue;
+      if (queue.retry.length) return queue.retry.shift();
+      if (!queue.remaining.length) return null;
+      const rows = state.rows;
+      const time = Number.isFinite(state.video.currentTime) ? state.video.currentTime : 0;
+      const { index, start } = locateNextBatch(queue.remaining, rows, time);
+      const range = queue.remaining[index];
+      const atPlayhead = rows[start].end > time && (start === 0 || rows[start - 1].start <= time);
+      const until = atPlayhead ? Math.max(time, rows[start].start) + PLAYHEAD_BATCH_SECONDS : Infinity;
+      let end = start;
+      let units = 0;
+      while (end < range.end && end - start < 80) {
+        if (end > start && (rows[end].start >= until || (atPlayhead && rows[end].end <= time))) break;
+        const length = rows[end].text.length;
+        if (units + length > 10000) break;
+        units += length;
+        end++;
+      }
+      const remaining = [];
+      if (range.start < start) remaining.push({ start: range.start, end: start });
+      if (end < range.end) remaining.push({ start: end, end: range.end });
+      queue.remaining.splice(index, 1, ...remaining);
+      return { start, end, busyRetries: 0 };
+    }
+
+    function schedule(state) {
+      if (state !== job || !active || !state.queue || state.recheckSource || state.video.seeking) return;
+      while (inFlight < MAX_PARALLEL_BATCHES && !state.error && now() >= state.queue.availableAt) {
+        const batch = nextBatch(state);
+        if (!batch) return;
+        void sendBatch(state, batch);
+      }
+    }
+
+    async function sendBatch(state, batch) {
+      const queue = state.queue;
+      const { start, end } = batch;
+      const texts = state.rows.slice(start, end).map(row => row.text);
+      const context = state.rows.slice(Math.max(0, start - 2), start).map(row => row.text);
+      while (context.join("").length > 600) context.shift();
+      inFlight++;
+      queue.pending++;
+      let error = "";
+      try {
+        const response = await translate(texts, state.target, context, { title: state.title, sourceLanguage: state.language || "und" });
+        if (state !== job || state.queue !== queue) return;
+        const lines = response?.translations;
+        if (!response?.ok) error = response?.error || "api";
+        else if (!Array.isArray(lines) || lines.length !== texts.length || !lines.every(line => typeof line === "string" && line.trim())) error = "api";
+        else {
+          lines.forEach((line, i) => { state.rows[start + i].translation = line.trim(); });
+          state.done += lines.length;
+        }
+      } catch {
+        error = "network";
+      } finally {
+        inFlight--;
+        queue.pending--;
+        if (error && state === job && state.queue === queue) {
+          queue.retry.push(batch);
+          // "busy" means the worker never sent the request. An actual API
+          // limit or network failure needs an explicit retry from the user.
+          if (error === "busy" && batch.busyRetries < 3) {
+            queue.availableAt = Math.max(queue.availableAt, now() + 1000 * 2 ** batch.busyRetries);
+            batch.busyRetries++;
+          } else state.error ||= error;
+        }
+        if (job) schedule(job);
+      }
+    }
+
+    function firstCueAtOrAfter(rows, time) {
       let lo = 0, hi = rows.length;
       while (lo < hi) {
         const mid = (lo + hi) >>> 1;
         if (rows[mid].latestEnd <= time) lo = mid + 1;
         else hi = mid;
       }
+      return lo;
+    }
+
+    function activeRows(rows, time) {
       const active = [];
-      for (let i = lo; i < rows.length && rows[i].start <= time; i++) {
+      for (let i = firstCueAtOrAfter(rows, time); i < rows.length && rows[i].start <= time; i++) {
         if (time < rows[i].end) active.push(rows[i]);
       }
       return active;
@@ -136,34 +215,45 @@
         active = false;
         return { status: "off", text: "" };
       }
-      if (!active && job?.source === "current" && kind === "ai") retire();
       if (!job && kind === "ai" && finishedAI?.source === source && finishedAI?.target === target) job = finishedAI;
-      if (selection.status && selection.status !== "ready") return { status: "source_" + selection.status, text: "" };
+      if (selection.status && selection.status !== "ready") {
+        active = false;
+        return { status: "source_" + selection.status, text: "" };
+      }
       if (!job) {
         job = { video, watchId, kind, source, target, trackId, title, requestedLanguage, track: selection.track,
           language: requestedLanguage, request: null, attempts: 0, nextAttempt: 0, assetReady: false,
-          rows: [], done: 0, sending: false, reason: "", error: "" };
+          rows: [], done: 0, queue: null, recheckSource: false, reason: "", error: "" };
       }
-      if (!active) { job.error = ""; job.attempts = 0; job.nextAttempt = 0; }
+      if (!active) {
+        job.error = "";
+        job.attempts = 0;
+        job.nextAttempt = 0;
+        if (kind === "ai" && source === "current" && job.rows.length) job.recheckSource = true;
+        if (job.queue) {
+          job.queue.availableAt = 0;
+          for (const batch of job.queue.retry) batch.busyRetries = 0;
+        }
+      }
       active = true;
       if (!job.title && title) job.title = title;
       probe(job);
-      const total = job.rows.length;
-      if (!official && total && !job.sending && !job.error && job.done < total) void sendBatch(job);
-      const ready = total > 0 && (official || job.done === total);
+      const total = job.recheckSource ? 0 : job.rows.length;
+      schedule(job);
+      const complete = total > 0 && (official || job.done === total);
       let status = "bulk_loading";
       if (job.error) status = job.error;
-      else if (ready) status = official ? "official_ready" : "bulk_ready";
+      else if (complete) status = official ? "official_ready" : "bulk_ready";
       else if (total) status = "bulk_progress";
       else if (job.attempts && !job.request) status = "bulk_unavailable";
-      const rows = ready && !video.seeking && Number.isFinite(video.currentTime) ? activeRows(job.rows, video.currentTime) : [];
-      const text = job.imageTrack ? "" : rows.map(row => official ? row.text : row.translation).join("\n");
+      const rows = total && !video.seeking && Number.isFinite(video.currentTime) ? activeRows(job.rows, video.currentTime) : [];
+      const text = job.imageTrack ? "" : rows.map(row => official ? row.text : row.translation).filter(Boolean).join("\n");
       return { status, text, images: job.imageTrack ? rows : [], imageTrack: job.imageTrack, reason: status === "bulk_unavailable" ? job.reason : "",
-        language: job.language, done: official ? total : job.done, total };
+        language: job.language, done: official ? total : Math.min(total, job.done), total, inFlight: job.queue?.pending || 0 };
     }
 
     function noteAsset() {
-      if (active && job && !job.rows.length) job.assetReady = true;
+      if (active && job && (!job.rows.length || job.recheckSource)) job.assetReady = true;
     }
     return { update, noteAsset };
   }

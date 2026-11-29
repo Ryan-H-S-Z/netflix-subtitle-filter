@@ -1,0 +1,79 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const vm = require("node:vm");
+const config = require("../src/config.js");
+const assets = require("../src/netflix-subtitle-assets.js");
+const playerCode = readFileSync(require.resolve("../src/player-translation.js"), "utf8");
+
+function mountPlayer() {
+  const fields = new Map();
+  const inventory = [];
+  const jobs = [];
+  const makeNode = () => ({
+    children: [], dataset: {}, selectedOptions: [], options: [], nextElementSibling: {}, style: { setProperty() {} },
+    addEventListener() {}, append(...nodes) { this.children.push(...nodes); }, appendChild() {}, prepend() {},
+    replaceChildren() { this.children.length = 0; }, add(option) { this.options.push(option); }, querySelector: field
+  });
+  function field(selector) {
+    if (!fields.has(selector)) fields.set(selector, makeNode());
+    return fields.get(selector);
+  }
+  const panel = field("panel");
+  panel.hidden = true;
+  const scope = {
+    document: { createElement: makeNode, title: "Fixture" }, window: { addEventListener() {} },
+    AbortController, Option: class { constructor() { this.dataset = {}; } },
+    NetflixSubtitleConfig: config,
+    NetflixSubtitlePretranslation: { createController: () => ({
+      update(options) { jobs.push(options); return { status: "off", text: "" }; }
+    }) },
+    NetflixSecondarySubtitleMenu: { create: () => ({ update() {} }) },
+    NetflixSubtitleAssets: { async describe(video) { inventory.push(video); return { tracks: [] }; } }
+  };
+  vm.runInNewContext(playerCode, scope);
+  const id = "83094092";
+  const player = scope.NetflixSubtitlePlayerTranslation.mount({
+    shadow: { getElementById: field, appendChild() {} }, getVideoId: () => id, saveSettings: async () => {}
+  });
+  return { player, id, panel, jobs, inventory };
+}
+
+test("an idle watch tab does not probe Netflix inventory; opening the subtitle picker requests it after metadata", () => {
+  const { player, id, panel, inventory } = mountPlayer();
+  const video = { readyState: 0 };
+  player.update(video, id);
+  player.getState();
+  assert.deepEqual(inventory, []);
+  video.readyState = 1;
+  player.update(video, id);
+  assert.deepEqual(inventory, []);
+  panel.hidden = false;
+  player.update(video, id);
+  assert.deepEqual(inventory, [video]);
+});
+
+test("an early subtitle start waits for media metadata and resumes on a paused player", async () => {
+  const { player, id, jobs } = mountPlayer();
+  const video = { readyState: 0, paused: true, closest: () => ({ querySelector: () => null }) };
+  player.update(video, id);
+  const pending = await player.setFromPopup({ watchId: id, kind: "ai", source: "en", target: "zh-hans" });
+  assert.equal(pending.status, "waiting");
+  assert.equal(jobs.at(-1).video, null);
+  video.readyState = 1;
+  player.update(video, id);
+  assert.equal(jobs.at(-1).enabled, true);
+  assert.equal(jobs.at(-1).video, video);
+});
+
+test("asset acquisition cannot issue player or temporary track commands for a video still starting", async () => {
+  let bridgeCalls = 0;
+  const win = { crypto: { randomUUID() { bridgeCalls++; throw new Error("Premature player request"); } } };
+  const video = { isConnected: true, readyState: 0, currentSrc: "blob:film",
+    ownerDocument: { location: new URL("https://www.netflix.com/watch/1"), defaultView: win } };
+  assert.deepEqual(await assets.describe(video, "1"), {});
+  assert.equal(await assets.loadSecondary(video, { watchId: "1", language: "en" }), null);
+  assert.equal(bridgeCalls, 0);
+});

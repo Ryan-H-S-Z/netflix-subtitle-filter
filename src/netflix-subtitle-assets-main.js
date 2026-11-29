@@ -11,6 +11,7 @@
   let currentId = null;
   let since = 0;
   let temporary = null;
+  let observation = null;
 
   function watchId() {
     return win.location.pathname.match(/^\/watch\/(\d+)(?:\/|$)/)?.[1] || "";
@@ -19,6 +20,7 @@
   function activeTitle() {
     const id = watchId();
     if (id !== currentId) {
+      observation?.stop();
       observed.clear();
       captures.clear();
       imageUrls.clear();
@@ -57,6 +59,13 @@
     const path = new URL(url).pathname;
     return /\.(?:webvtt|vtt|dfxp|ttml|srt)$/i.test(path)
       || /\/(?:timedtext|subtitles)\/[^/]+\.xml$/i.test(path);
+  }
+
+  function timedResource(url, type) {
+    if (isCaptionType(type) || isCaptionFilename(url)) return true;
+    const address = new URL(url);
+    return /^(?:text|application)\/xml(?:;|$)/i.test(type || "")
+      && address.pathname === "/" && /(?:^|\.)nflxvideo\.net$/i.test(address.hostname);
   }
 
   function selectedId(entry) {
@@ -260,6 +269,7 @@
 
   function temporarySelection(id, command) {
     if (command.action === "release") {
+      if (observation?.job.token === command.token) observation.stop();
       if (!temporary || temporary.token !== command.token || temporary.watchId !== id) return { status: "released" };
       temporary.releasing = true;
       checkTemporary(temporary);
@@ -283,10 +293,15 @@
     const job = { token: command.token, watchId: id, session: state.session, previousId,
       targetId, image: imageBased(best), appliedId: selectedId(applied), releaseAt: Date.now() + 3000, releasing: reload, reload };
     temporary = job;
+    observeSelection(job);
     try {
       Promise.resolve(state.player.setTimedTextTrack(applied)).catch(() => { job.releasing = true; });
     } catch {
-      if (selectedId(playerTrack(id)?.selected) === previousId) { temporary = null; return { status: "unsupported" }; }
+      if (selectedId(playerTrack(id)?.selected) === previousId) {
+        observation?.stop();
+        temporary = null;
+        return { status: "unsupported" };
+      }
       job.releasing = true;
     }
     function observe() {
@@ -343,7 +358,7 @@
       if ((!secondary || languages.displayed) && (!owner || owner === languages.trackId)) add(url, "dialogue");
     }
     for (const { url, type } of resources) {
-      if ((!secondary || languages.displayed) && (isCaptionType(type) || isCaptionFilename(url))) add(url, "dialogue");
+      if ((!secondary || languages.displayed) && timedResource(url, type)) add(url, "dialogue");
     }
     const captured = [...captures].reverse().map(([captureId, file]) => ({
       captureId, evidence: "captured", uniqueTrack: (!!track?.singleLanguageTrack && file.owners.has(languages.trackId))
@@ -369,8 +384,12 @@
 
   function eligible(id, raw, type, size) {
     const url = captionUrl(raw);
-    return id && id === activeTitle() && url && /(?:^|\.)nflxvideo\.net$/i.test(new URL(url).hostname)
-      && (!size || Number(size) <= maxFileBytes) && (genericTextType(type) || isCaptionType(type));
+    if (!id || id !== activeTitle() || !url || Number(size) > maxFileBytes) return false;
+    const { hostname, pathname } = new URL(url);
+    if (!/(?:^|\.)nflxvideo\.net$/i.test(hostname) || /\/range(?:\/|$)|\.(?:mp4|m4[asv]|webm|ts|mpd)$/i.test(pathname)) return false;
+    if (isCaptionType(type) || (genericTextType(type) && isCaptionFilename(url))) return true;
+    if (/^(?:text|application)\/xml(?:;|$)/i.test(type || "")) return true;
+    return pathname === "/" && genericTextType(type);
   }
 
   function rememberImage(id, raw, type, size, job, bytes) {
@@ -461,15 +480,14 @@
     }
   }
 
-  let pendingReaders = 0;
-  async function captureFetch(id, response, type, job) {
+  async function captureFetch(id, response, type, job, readers) {
     if (job?.image) {
       const safe = captionUrl(response.url);
       const size = Number(response.headers.get("content-length"));
-      if (pendingReaders >= 4 || !response.body || id !== activeTitle() || !genericTextType(type)
+      if (readers.size >= 4 || !response.body || id !== activeTitle() || !genericTextType(type)
         || !safe || !/^https:\/\/[^/]*\.nflxvideo\.net\/(?:\?|$)/i.test(safe) || size > 32 * 1024 * 1024) return;
       const reader = response.clone().body.getReader();
-      pendingReaders++;
+      readers.add(reader);
       try {
         const head = new Uint8Array(4);
         let count = 0;
@@ -481,14 +499,14 @@
         }
         rememberImage(id, safe, type, size, job, head);
       } finally {
-        pendingReaders--;
+        readers.delete(reader);
         reader.cancel().catch(() => {});
       }
       return;
     }
-    if (pendingReaders >= 4 || !response.body || !eligible(id, response.url, type, response.headers.get("content-length"))) return;
+    if (readers.size >= 4 || !eligible(id, response.url, type, response.headers.get("content-length")) || !response.body) return;
     const reader = response.clone().body.getReader();
-    pendingReaders++;
+    readers.add(reader);
     try {
       let size = 0;
       let checked = false;
@@ -514,58 +532,95 @@
       for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
       retain(id, decoder(bytes).decode(bytes), job);
     } finally {
-      pendingReaders--;
+      readers.delete(reader);
       reader.cancel().catch(() => {});
     }
   }
 
-  // Only a bounded prefix of eligible, player-initiated CDN responses is
-  // examined. Keep ordinary complete text captions for the current title.
-  const originalFetch = win.fetch;
-  if (typeof originalFetch === "function") {
-    win.fetch = function (...args) {
-      const job = temporary && (!temporary.releasing || temporary.reload && temporary.restoreIssued) ? temporary : null;
-      const result = originalFetch.apply(this, args);
-      try {
+  // Resource Timing observes completed requests without opening their bodies.
+  // Keep subtitle URL hints even when Netflix fills the browser timing buffer.
+  // The isolated loader verifies a hinted file against the active dialogue.
+  if (typeof win.PerformanceObserver === "function") {
+    try {
+      new win.PerformanceObserver(list => {
         const id = activeTitle();
-        if (id) result.then(async response => {
-          if (!response.ok || !completeResponse(response.status, response.headers.get("content-range"))) return;
-          const type = response.headers.get("content-type");
-          rememberImage(id, response.url, type, Number(response.headers.get("content-length")), job);
-          remember(id, response.url, type);
-          await captureFetch(id, response, type, job);
-        }).catch(() => {});
-      } catch { /* Observing captions must not change a Netflix request. */ }
-      return result;
-    };
+        if (!id) return;
+        for (const entry of list.getEntries()) {
+          const url = captionUrl(entry.name);
+          if (entry.startTime < since || !url || observed.has(url) || !timedResource(url, entry.contentType)) continue;
+          observed.set(url, "");
+          if (observed.size > 8) observed.delete(observed.keys().next().value);
+        }
+      }).observe({ type: "resource", buffered: true });
+    } catch { /* The player's timed resource buffer is also checked on demand. */ }
   }
-  const xhr = win.XMLHttpRequest?.prototype;
-  if (typeof xhr?.send === "function") {
-    const send = xhr.send;
-    xhr.send = function (...args) {
+
+  // Netflix initializes its player with the original network functions. Only
+  // temporarily observe a specific user-requested subtitle switch that could
+  // not be satisfied from a track URL, native cues or Resource Timing.
+  function observeSelection(job) {
+    observation?.stop();
+    const restore = [];
+    const readers = new Set();
+    const session = { job, stop() {
+      if (observation !== session) return;
+      observation = null;
+      for (const undo of restore) undo();
+      for (const reader of readers) reader.cancel().catch(() => {});
+    } };
+    observation = session;
+    function active() {
+      return observation === session && Date.now() <= job.releaseAt && activeTitle() === job.watchId;
+    }
+    function observe(owner, name, handler) {
+      const original = owner?.[name];
+      if (typeof original !== "function") return;
+      // Preserve any existing wrappers, function properties and this binding.
+      const wrapper = new Proxy(original, { apply: handler });
       try {
-        const id = activeTitle();
-        const job = temporary && (!temporary.releasing || temporary.reload && temporary.restoreIssued) ? temporary : null;
-        if (id) this.addEventListener("loadend", event => {
+        owner[name] = wrapper;
+        restore.push(() => {
+          try { if (owner[name] === wrapper) owner[name] = original; } catch { /* The page may have locked it. */ }
+        });
+      } catch { /* Read-only page transports still support direct track links. */ }
+    }
+    observe(win, "fetch", (original, receiver, args) => {
+      const result = Reflect.apply(original, receiver, args);
+      try {
+        if (active()) result.then(async response => {
+          if (!active() || !response.ok || !completeResponse(response.status, response.headers.get("content-range"))) return;
+          const type = response.headers.get("content-type");
+          rememberImage(job.watchId, response.url, type, Number(response.headers.get("content-length")), job);
+          remember(job.watchId, response.url, type);
+          await captureFetch(job.watchId, response, type, job, readers);
+        }).catch(() => {});
+      } catch { /* Preserve the original return value. */ }
+      return result;
+    });
+    observe(win.XMLHttpRequest?.prototype, "send", (send, xhr, args) => {
+      try {
+        if (active()) xhr.addEventListener("loadend", event => {
           try {
-            if (!completeResponse(this.status, this.getResponseHeader("Content-Range"))) return;
-            const mime = this.getResponseHeader("Content-Type");
-            const size = Math.max(event.loaded || 0, Number(this.getResponseHeader("Content-Length")) || 0);
-            if (job?.image) {
-              const head = this.responseType === "arraybuffer" && this.response?.byteLength >= 4
-                ? new Uint8Array(this.response, 0, 4) : null;
-              rememberImage(id, this.responseURL, mime, size, job, head);
+            if (!active() || !completeResponse(xhr.status, xhr.getResponseHeader("Content-Range"))) return;
+            const mime = xhr.getResponseHeader("Content-Type");
+            const size = Math.max(event.loaded || 0, Number(xhr.getResponseHeader("Content-Length")) || 0);
+            if (job.image) {
+              const head = xhr.responseType === "arraybuffer" && xhr.response?.byteLength >= 4
+                ? new Uint8Array(xhr.response, 0, 4) : null;
+              rememberImage(job.watchId, xhr.responseURL, mime, size, job, head);
             }
-            const xml = eligible(id, this.responseURL, mime, size) && size > 0
-              && /^(?:application|text)\/xml(?:;|$)/i.test(mime || "") && ["", "document"].includes(this.responseType)
-              && this.responseXML?.documentElement?.localName === "tt";
-            remember(id, this.responseURL, mime, xml);
-            captureXhr(id, this, mime, size, job).catch(() => {});
-          } catch { /* A response may no longer be readable. */ }
+            const xml = eligible(job.watchId, xhr.responseURL, mime, size) && size > 0
+              && /^(?:application|text)\/xml(?:;|$)/i.test(mime || "") && ["", "document"].includes(xhr.responseType)
+              && xhr.responseXML?.documentElement?.localName === "tt";
+            remember(job.watchId, xhr.responseURL, mime, xml);
+            captureXhr(job.watchId, xhr, mime, size, job).catch(() => {});
+          } catch { /* A completed response may no longer be readable. */ }
         }, { once: true });
       } catch { /* Preserve the original send below. */ }
-      return send.apply(this, args);
-    };
+      return Reflect.apply(send, xhr, args);
+    });
+    // Restore even if the overlay disappears before it can release its token.
+    win.setTimeout(session.stop, Math.max(0, job.releaseAt - Date.now()));
   }
   // Dispatch the selection synchronously so an aborted isolated request cannot
   // leave a queued page-world operation behind. Only the confirming reads poll.

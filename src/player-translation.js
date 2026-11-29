@@ -8,12 +8,13 @@
     bulk_loading: "正在读取整条官方字幕…",
     bulk_unavailable: "暂未取得完整文本字幕。可重新加载影片页后再试，或选择其他原字幕。",
     bulk_invalid: "此字幕轨超过整轨翻译支持的大小。",
-    bulk_progress: "正在预译整条字幕",
+    bulk_progress: "正在分批预译，已译字幕随播放显示",
     bulk_ready: "整轨翻译已就绪",
     official_ready: "Netflix 官方第二字幕已就绪",
     no_key: "请先在扩展弹窗保存 OpenAI API 密钥，然后重新开启翻译。",
     permission: "请在扩展弹窗重新保存密钥，并允许访问 OpenAI。",
     auth: "OpenAI 拒绝了密钥，请在扩展弹窗更换密钥后重新开启翻译。",
+    busy: "其他翻译请求正在进行，请稍后点击重试。",
     rate_limit: "OpenAI 返回用量或频率限制，请检查 API 额度或稍后再试。",
     network: "暂时无法连接 OpenAI。",
     api: "OpenAI 暂时未能返回译文。",
@@ -63,6 +64,7 @@
     const sourceRow = controls.querySelector("#nch-source-row");
     const source = controls.querySelector("#nch-translate-source");
     const target = controls.querySelector("#nch-translate-target");
+    const panel = shadow.getElementById("panel");
     const side = controls.querySelector("#nch-translate-side");
     const height = controls.querySelector("#nch-translate-height");
     const size = controls.querySelector("#nch-translate-size");
@@ -93,21 +95,23 @@
     let settingsSnapshot = defaults;
     let commandRevision = 0;
     let metadataWatch = null;
+    let metadataVideo = null;
     let metadataRequest = null;
     let metadata = {};
     let metadataRetry = 0;
 
 
-    function readPlayerMetadata(video, watchId, enabled) {
-      if (watchId !== metadataWatch) {
+    function readPlayerMetadata(video, watchId, requested) {
+      if (watchId !== metadataWatch || video !== metadataVideo) {
         metadataRequest?.abort();
         metadataRequest = null;
         metadataWatch = watchId;
+        metadataVideo = video;
         metadata = {};
         metadataRetry = 0;
         pickerSignature = "";
       }
-      if (enabled && video && !metadataRequest && Date.now() >= metadataRetry) {
+      if (requested && watchId && video && video.readyState > 0 && !metadataRequest && Date.now() >= metadataRetry) {
         const aborter = new AbortController();
         metadataRequest = aborter;
         metadataRetry = Date.now() + (metadata.tracks?.length ? 10000 : 2000);
@@ -225,7 +229,7 @@
         caption.style.removeProperty("padding");
       }
       if ((!text && !images) || !currentVideo?.isConnected) {
-        layer.hidden = true;
+        if (!layer.hidden) layer.hidden = true;
         clearNative();
         return;
       }
@@ -328,7 +332,8 @@
     function present(result) {
       displayed = result;
       const progress = result.total ? `（${result.done}/${result.total} 条）` : "";
-      const message = (assetReasons[result.reason] || messages[result.reason] || messages[result.status] || messages.api) + progress;
+      const batches = result.status === "bulk_progress" && result.inFlight ? ` · ${result.inFlight} 批处理中` : "";
+      const message = (assetReasons[result.reason] || messages[result.reason] || messages[result.status] || messages.api) + progress + batches;
       if (status.textContent !== message) status.textContent = message;
       render();
     }
@@ -367,29 +372,34 @@
         setSettings(settingsSnapshot);
       }
       currentVideo = video;
-      const details = readPlayerMetadata(video, watchId, Boolean(watchId));
+      const details = readPlayerMetadata(video, watchId, !panel.hidden);
       if (Date.now() >= nextMenuCheck) {
         nativeMenu.update();
         nextMenuCheck = Date.now() + 350;
       }
-      const result = bulk.update({ video, watchId, source: activeSource, target: activeTarget, kind: activeKind,
-        trackId: activeTrackId, enabled: Boolean(enabledFor), title: enabledFor ? details.title || readTitle(video, watchId) : "" });
+      // Netflix initializes the media and its own tracks first. A user's
+      // early subtitle choice stays pending until the media metadata exists.
+      const readyVideo = video?.readyState > 0 ? video : null;
+      const result = bulk.update({ video: readyVideo, watchId, source: activeSource, target: activeTarget, kind: activeKind,
+        trackId: activeTrackId, enabled: Boolean(enabledFor), title: enabledFor && readyVideo ? details.title || readTitle(video, watchId) : "" });
       if (result.text || result.images?.length) result.anchor = root.NetflixPlayerCaptions.findAnchor(video, side.value);
-      present(enabledFor && !video ? { status: "waiting", text: "" } : result);
+      present(enabledFor && !readyVideo ? { status: "waiting", text: "" } : result);
     }
 
     function getState() {
       const watchId = getVideoId();
       const enabled = Boolean(watchId && enabledFor === watchId);
-      const available = metadataWatch === watchId ? metadata.tracks || [] : [];
+      // This path serves an open native subtitles menu or the extension popup.
+      const details = metadataWatch === watchId ? readPlayerMetadata(currentVideo, watchId, true) : {};
+      const available = details.tracks || [];
       return { ok: true, watchId, enabled, kind: enabled ? activeKind : "off", mode: "whole",
         source: enabled && activeKind === "ai" ? activeSource : source.value, target: enabled ? activeTarget : optionDetails().target,
         language: enabled ? activeTarget : "", trackId: enabled ? activeTrackId : "",
-        currentLanguage: metadataWatch === watchId ? metadata.currentLanguage || "" : "",
-        currentTrackId: metadataWatch === watchId ? metadata.currentTrackId || "" : "",
+        currentLanguage: details.currentLanguage || "", currentTrackId: details.currentTrackId || "",
         available, inventoryReady: Boolean(available.length),
         status: enabled ? displayed.status : "off", reason: enabled ? displayed.reason || "" : "",
         statusText: enabled ? status.textContent : messages.off,
+        inFlight: enabled ? displayed.inFlight || 0 : 0,
         done: enabled ? displayed.done || 0 : 0, total: enabled ? displayed.total || 0 : 0 };
     }
 
@@ -430,7 +440,7 @@
         selectOption(kind, activeTarget, activeTrackId);
         if (kind === "ai") source.value = activeSource;
       }
-      update(currentVideo, watchId);
+      update(metadataWatch === watchId ? currentVideo : null, watchId);
       nativeMenu.update();
       return getState();
     }

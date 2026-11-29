@@ -54,6 +54,10 @@
       <section><h3>字幕</h3><span data-uia="subtitle-item-en">English</span></section>
     </div>
     <div class="player-timedtext"><span class="player-timedtext-text-container" lang="en">Are you ready?</span></div>
+    <script>
+      // This subtitle UI fixture supplies a paused clock without a media file.
+      Object.defineProperty(document.querySelector("video"), "readyState", { value: HTMLMediaElement.HAVE_CURRENT_DATA });
+    </script>
     <script src="../src/config.js"></script>
     <script src="../src/subtitle-parser.js"></script>
     <script src="../src/player-toolbar.js"></script>

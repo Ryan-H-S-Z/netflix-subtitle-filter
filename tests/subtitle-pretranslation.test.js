@@ -16,9 +16,18 @@ function setup(lines, track = null) {
       return new Promise(resolve => calls.push({ texts, target, context, meta, resolve }));
     }
   });
-  return { calls, options, update(patch) { Object.assign(options, patch); return controller.update(options); },
+  return { calls, options, replaceFile(newLines) { lines = newLines; }, update(patch) { Object.assign(options, patch); return controller.update(options); },
     advance(ms) { time += ms; },
     finish(i) { calls[i].resolve({ ok: true, translations: calls[i].texts.map(s => "T " + s) }); } };
+}
+
+async function finishRemaining(run, first) {
+  const maxCalls = first + run.update().total;
+  for (let i = first; i < run.calls.length; i++) {
+    assert.ok(i < maxCalls, "finishing batches must exhaust the queue");
+    run.finish(i);
+    await flush();
+  }
 }
 
 test("a short full track is translated before playback in one request and uses original times on seek", async () => {
@@ -38,26 +47,189 @@ test("a short full track is translated before playback in one request and uses o
   assert.equal(run.calls.length, 1);
 });
 
-test("whole-title batches keep dialogue order and withhold partial translations, including when paused or stopped", async () => {
+test("each completed batch displays immediately at its original times, even when the first batch is pending", async () => {
   const rows = cues(165);
   rows[81].text = rows[2].text;
   const run = setup(rows);
-  run.options.video.currentTime = 167;
-  run.update(); await flush(); run.update();
-  assert.equal(run.calls[0].texts.length, 80);
+  run.update(); await flush();
+  assert.equal(run.update().inFlight, 2);
+  assert.equal(run.calls.length, 2);
+  for (const call of run.calls) assert.ok(call.texts.length > 1 && call.texts.length <= 80);
   assert.equal(run.calls[0].texts[0], "Line 0");
+  const secondStart = run.calls[0].texts.length;
+  assert.equal(run.calls[1].texts[0], rows[secondStart].text);
   assert.deepEqual(run.calls[0].context, []);
-  run.update({ enabled: false }); run.finish(0); await flush(); run.update();
-  assert.equal(run.calls.length, 1);
-  run.options.video.currentTime = 0.1;
-  run.update({ enabled: true });
-  assert.equal(run.calls[1].texts[0], "Line 80");
-  assert.deepEqual(run.calls[1].context, ["Line 78", "Line 79"]);
+  assert.deepEqual(run.calls[1].context, rows.slice(secondStart - 2, secondStart).map(row => row.text));
+  run.finish(1); await flush();
+  assert.equal(run.calls.length, 3, "the freed slot fills before the player polls again");
+  assert.equal(run.update().status, "bulk_progress");
+  assert.equal(run.update().done, run.calls[1].texts.length);
   assert.equal(run.update().text, "");
-  run.finish(1); await flush(); run.update();
-  assert.equal(run.calls[2].texts.length, 5);
-  run.finish(2); await flush();
+  run.options.video.currentTime = rows[secondStart].start + 0.2;
+  assert.equal(run.update().text, "T " + rows[secondStart].text);
+  run.options.video.currentTime = rows[secondStart].end;
+  assert.equal(run.update().text, "");
+  run.finish(0); await flush();
+  await finishRemaining(run, 2);
+  run.options.video.currentTime = rows[81].start + 0.2;
+  assert.equal(run.update().text, "T Line 2");
   assert.equal(run.update().done, 165);
+  assert.equal(run.update().inFlight, 0);
+  assert.equal(run.update().status, "bulk_ready");
+});
+
+test("resuming mid-film prioritizes the playhead, redirects queued work on seek and eventually translates every cue once", async () => {
+  const rows = cues(600);
+  const run = setup(rows);
+  const video = run.options.video;
+  video.duration = 1200;
+  video.currentTime = rows[183].start + 0.25;
+  run.update(); await flush();
+  assert.equal(run.calls.length, 2);
+  assert.ok(run.calls[0].texts.includes("Line 183"), "the first batch covers the paused playhead");
+  for (const row of rows.slice(183, 213)) assert.ok(run.calls[0].texts.includes(row.text), row.text);
+  assert.deepEqual(run.calls[0].context, ["Line 181", "Line 182"]);
+
+  video.currentTime = rows[520].start + 0.25;
+  assert.equal(run.update().text, "");
+  assert.equal(run.calls.length, 2);
+  run.finish(0); await flush();
+  assert.equal(run.calls.length, 3);
+  assert.ok(run.calls[2].texts.includes("Line 520"), "the next available slot serves the new playhead");
+  assert.equal(run.update().text, "");
+  run.finish(2); await flush();
+  assert.equal(run.update().text, "T Line 520");
+  video.currentTime = rows[183].start + 0.25;
+  assert.equal(run.update().text, "T Line 183");
+
+  run.finish(1); await flush();
+  await finishRemaining(run, 3);
+  assert.equal(run.update().status, "bulk_ready");
+  assert.equal(run.update().done, rows.length);
+  const sent = run.calls.flatMap(call => call.texts);
+  assert.equal(sent.length, rows.length);
+  assert.deepEqual(new Set(sent), new Set(rows.map(row => row.text)));
+});
+
+test("in a dialogue gap the first batch starts at the next cue and the overlay stays empty until its timestamp", async () => {
+  const rows = cues(180);
+  const run = setup(rows);
+  run.options.video.currentTime = rows[120].end + 0.5;
+  run.update(); await flush();
+  assert.equal(run.calls[0].texts[0], rows[121].text);
+  run.finish(0); await flush();
+  assert.equal(run.update().text, "");
+  run.options.video.currentTime = rows[121].start;
+  assert.equal(run.update().text, "T Line 121");
+  run.options.video.seeking = true;
+  assert.equal(run.update().text, "");
+});
+
+test("overlapping cues render only the available translations in subtitle order", async () => {
+  const rows = cues(150);
+  rows[0].end = 299;
+  const run = setup(rows);
+  run.update(); await flush();
+  const secondStart = run.calls[0].texts.length;
+  run.options.video.currentTime = rows[secondStart].start + 0.2;
+  run.finish(1); await flush();
+  assert.equal(run.update().text, "T " + rows[secondStart].text);
+  run.finish(0); await flush();
+  assert.equal(run.update().text, "T Line 0\nT " + rows[secondStart].text);
+});
+
+test("a long-running caption and current dialogue are prioritized together after starting near the end", async () => {
+  const rows = cues(600);
+  rows[0].end = 1200;
+  const run = setup(rows);
+  run.options.video.duration = 1200;
+  run.options.video.currentTime = rows[520].start + 0.25;
+  run.update(); await flush();
+  assert.equal(run.calls.length, 2);
+  const sent = run.calls.flatMap(call => call.texts);
+  assert.ok(sent.includes(rows[0].text));
+  for (const row of rows.slice(520, 550)) assert.ok(sent.includes(row.text), row.text);
+  const expired = new Set(rows.slice(1, 520).map(row => row.text));
+  assert.ok(sent.filter(text => expired.has(text)).length < 10, "expired dialogue should not fill a priority batch");
+  run.finish(0); run.finish(1); await flush();
+  assert.equal(run.update().text, "T Line 0\nT Line 520");
+});
+
+test("stopping prevents new batches; resume preserves completed and in-flight work", async () => {
+  const run = setup(cues(250));
+  run.update(); await flush(); run.update({ enabled: false });
+  run.finish(1); await flush();
+  assert.equal(run.calls.length, 2);
+  const sentInitially = run.calls.flatMap(call => call.texts);
+  assert.equal(run.update({ enabled: true }).done, run.calls[1].texts.length);
+  assert.equal(run.calls[2].texts[0], "Line " + sentInitially.length);
+  run.finish(0); await flush();
+  await finishRemaining(run, 2);
+  assert.equal(run.update().done, 250);
+  assert.equal(run.calls.flatMap(call => call.texts).length, 250);
+});
+
+test("a quota error waits for an explicit retry and does not resend the parallel successful batch", async () => {
+  const rows = cues(163);
+  const run = setup(rows);
+  run.update(); await flush();
+  run.calls[0].resolve({ ok: false, error: "rate_limit" }); await flush();
+  run.finish(1); await flush();
+  run.advance(1_000_000);
+  assert.equal(run.update().status, "rate_limit");
+  assert.equal(run.calls.length, 2);
+  const translatedRow = rows[run.calls[0].texts.length];
+  run.options.video.currentTime = translatedRow.start + 0.2;
+  assert.equal(run.update().text, "T " + translatedRow.text);
+  run.options.video.currentTime = 0.2;
+  run.update({ enabled: false }); run.update({ enabled: true });
+  assert.equal(run.calls.length, 4);
+  assert.deepEqual(run.calls[2].texts, run.calls[0].texts);
+  assert.equal(run.calls[3].texts[0], "Line " + (run.calls[0].texts.length + run.calls[1].texts.length));
+  await finishRemaining(run, 2);
+  assert.equal(run.update().done, 163);
+});
+
+test("locally busy requests retry with bounded backoff; no request is scheduled after stop", async () => {
+  const run = setup(cues(1));
+  run.update(); await flush();
+  for (let i = 0; i < 4; i++) {
+    assert.equal(run.calls.length, i + 1);
+    run.calls[i].resolve({ ok: false, error: "busy" }); await flush();
+    run.advance(999 * 2 ** i);
+    run.update();
+    assert.equal(run.calls.length, i + 1);
+    run.advance(2 ** i); run.update();
+  }
+  assert.equal(run.update().status, "busy");
+  assert.equal(run.calls.length, 4);
+  run.update({ enabled: false }); run.update({ enabled: true });
+  assert.equal(run.calls.length, 5);
+  run.finish(4); await flush();
+  assert.equal(run.update().status, "bulk_ready");
+});
+
+test("resuming the current source reuses exact cue ranges, but a changed primary cannot receive the old translation", async () => {
+  const rows = cues(165);
+  const run = setup(rows);
+  run.update({ source: "current" }); await flush();
+  run.update({ enabled: false }); run.finish(1); await flush();
+  run.update({ enabled: true }); await flush();
+  assert.equal(run.update().done, run.calls[1].texts.length);
+  assert.equal(run.calls[2].texts[0], "Line " + (run.calls[0].texts.length + run.calls[1].texts.length));
+  const row = rows[run.calls[0].texts.length];
+  run.options.video.currentTime = row.start + 0.2;
+  assert.equal(run.update().text, "T " + row.text);
+  run.update({ enabled: false });
+  run.replaceFile([{ start: row.start, end: row.end, text: "Different original" }]);
+  assert.equal(run.update({ enabled: true }).text, "");
+  await flush();
+  assert.equal(run.calls.length, 3, "retired requests still occupy their slots");
+  run.finish(0); await flush();
+  assert.equal(run.calls[3].texts[0], "Different original");
+  run.finish(2); run.finish(3); await flush();
+  assert.equal(run.update().done, 1);
+  assert.equal(run.update().text, "T Different original");
 });
 
 test("unavailable full subtitles never fall back to per-line API calls and stale jobs cannot show translations", async () => {

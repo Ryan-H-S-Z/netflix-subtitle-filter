@@ -27,7 +27,7 @@
     forcedToolbarVisible: false,
     toastTimer: null,
     videoElement: null,
-    lastVideoScanAt: 0,
+    lastVideoScanAt: -Infinity,
     nativeTrack: null,
     nativeTrackElement: null,
     nativeTrackVideo: null,
@@ -663,7 +663,7 @@
     }
 
     const now = performance.now();
-    if (!state.videoElement || !state.videoElement.isConnected || now - state.lastVideoScanAt > 1200) {
+    if ((state.videoElement && !state.videoElement.isConnected) || now - state.lastVideoScanAt > 1200) {
       const nextVideo = chooseLargestVideo();
       if (nextVideo !== state.videoElement) {
         state.videoElement = nextVideo;
@@ -677,7 +677,7 @@
     const video = state.videoElement;
     playerTranslation.update(video, watchId);
     if (!hasLocalSubtitles) {
-      elements.subtitleLayer.hidden = true;
+      if (!elements.subtitleLayer.hidden) elements.subtitleLayer.hidden = true;
       return;
     }
     if (!video || !Number.isFinite(video.currentTime)) {
@@ -1019,7 +1019,7 @@
     if (nextWatchRoute !== previousWatchRoute) {
       previousWatchRoute = nextWatchRoute;
       state.videoElement = null;
-      state.lastVideoScanAt = 0;
+      state.lastVideoScanAt = -Infinity;
       setPanelOpen(false);
       updateMode();
     }
