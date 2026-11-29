@@ -65,7 +65,13 @@
     subtitleFontSize: 38,
     subtitleBottom: 12,
     subtitleOffset: 0,
-    subtitleBackground: true
+    subtitleBackground: true,
+    translationSource: "original",
+    translationMode: "whole",
+    translationTarget: "zh-hans",
+    translationPlacement: "above",
+    translationOffset: 0,
+    translationFontSize: 30
   });
 
   const CATALOG_CACHE_KEY = "nchCatalogCacheV1";
@@ -78,6 +84,28 @@
     return Number.isFinite(builtAt) && builtAt > 0
       && builtAt <= now + 5 * 60 * 1000
       && now - builtAt < MAX_CATALOG_AGE_MS;
+  }
+
+  function matchOfficialLanguage(tracks, requested) {
+    function canonical(code) {
+      try { return new Intl.Locale(String(code).replace(/_/g, "-")).baseName.toLowerCase(); }
+      catch { return ""; }
+    }
+    const code = canonical(requested);
+    if (!code) return;
+    const exact = tracks.find(track => canonical(track.language) === code);
+    if (exact) return exact;
+    const wanted = new Intl.Locale(code);
+    return tracks.find(track => {
+      const candidate = canonical(track.language);
+      if (!candidate) return false;
+      const actual = new Intl.Locale(candidate);
+      if (actual.language !== wanted.language) return false;
+      if (wanted.region && actual.region !== wanted.region) return false;
+      if (wanted.script && !actual.script && !actual.region) return false;
+      if (wanted.script && actual.maximize().script !== wanted.script) return false;
+      return true;
+    });
   }
 
   function getLanguage(code) {
@@ -153,6 +181,7 @@
     MAX_CATALOG_AGE_MS,
     isCatalogFresh,
     getLanguage,
+    matchOfficialLanguage,
     getFilterUrl,
     isNetflixUrl,
     isCardFilterPath,

@@ -96,3 +96,12 @@ test("defaults to English UI and exposes the latest snapshot store", () => {
   assert.equal(config.DEFAULT_SETTINGS.uiLanguage, undefined);
   assert.equal(config.LATEST_SNAPSHOTS_KEY, "nchLatestSnapshotsV1");
 });
+
+test("second subtitle choices distinguish Chinese scripts and regional targets", () => {
+  const tracks = [{ language: "zh-TW" }, { language: "en-GB" }, { language: "fr" }];
+  assert.equal(config.matchOfficialLanguage(tracks, "zh-hant"), tracks[0]);
+  assert.equal(config.matchOfficialLanguage(tracks, "zh-hans"), undefined);
+  assert.equal(config.matchOfficialLanguage([{ language: "zh" }], "zh-hant"), undefined);
+  assert.equal(config.matchOfficialLanguage(tracks, "fr-ca"), undefined);
+  assert.equal(config.matchOfficialLanguage(tracks, "en"), tracks[1]);
+});

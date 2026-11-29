@@ -27,6 +27,7 @@ A Chrome Manifest V3 extension that works without a separate server. Once enable
 - Keeps titles visible when catalog data is incomplete or cannot be read, preventing unknown titles from being incorrectly treated as unsupported
 - Provides common presets and supports English, Thai, Japanese, Korean, and many other European and Asian subtitle languages
 - Imports local `.srt`, `.vtt`, `.ass`, and `.ssa` subtitle files on playback pages
+- Displays a second official subtitle or pretranslates a full subtitle track using your OpenAI API key, with adjustable placement and size
 - Supports UTF-8, GB18030, Big5, and UTF-16 LE subtitle encodings
 - Lets you adjust subtitle timing, font size, vertical position, and dark background
 - Supports Netflix player fullscreen; if the browser makes the video element itself fullscreen, the extension temporarily uses a native browser subtitle track
@@ -74,15 +75,24 @@ Netflix can release a movie before its subtitle catalogs list it. The extension 
 
 For an OR-only rule, place all languages in one condition group. For an AND-only rule, place one language in each separate group.
 
-On a Netflix playback page, select **Import local subtitles** in the lower-right corner and choose a subtitle file. The text label collapses after five seconds, leaving a compact icon. It expands again when you move the pointer to that corner, hover over it, or focus it with the keyboard, and it stays expanded while the subtitle panel is open. If subtitles are out of sync, use the timing controls to move them earlier or later in 0.5-second steps.
+On a Netflix playback page, open **字幕与翻译** in the lower-right corner and choose a subtitle file. The text label collapses after five seconds, leaving a compact icon. It expands again when you move the pointer to that corner, hover over it, or focus it with the keyboard, and it stays expanded while the subtitle panel is open. If subtitles are out of sync, use the timing controls to move them earlier or later in 0.5-second steps.
 
 The **Auto** encoding option distinguishes among UTF-8, GB18030, and Big5. If the text is still incorrect, choose an encoding manually; the current file is decoded again immediately, without selecting it a second time. To prevent unusual files from slowing the player, one subtitle file is limited to 16 MB and 50,000 cues.
 
 On the rare pages where the video element itself enters fullscreen, the browser does not allow a normal overlay above it. The extension therefore places only the currently visible subtitle lines in a temporary native subtitle track and removes it immediately after exiting fullscreen. Native browser styling is used in this mode, so the extension's font-size, background, and position settings may temporarily have no effect.
 
+## Dual subtitles and full-track AI translation
+
+1. Open **Audio & Subtitles** during playback. Choose a primary Netflix subtitle and a language in the extension’s **Second subtitles** column. Selecting an official track displays it alongside the primary subtitle. The extension also displays official bitmap subtitles when the player provides their complete image package. Both operate independently of NflxMultiSubs and require no API key.
+2. For a language the title does not offer, save your personal OpenAI API key in the extension popup and allow access to OpenAI. Choose the AI full-track option in the player. You can also select the source and target in the popup and explicitly start translation there. The key clears when Chrome restarts or the extension reloads.
+3. The extension reads the complete timed text track. Short tracks fit in one request. Longer tracks are translated in order in batches of up to 80 cues and 10,000 UTF-16 code units. The progress indicator works while playback is paused. Once the translation is ready, playback and seeking use the original timestamps. The extension reports when only image subtitles or an unreadable file are available.
+4. Adjust the position, height and size in the player’s **字幕与翻译** panel. Choose **Off** in the second-subtitle column to stop. Select a track again when switching titles or episodes.
+
+Each request includes the available title, source language, target language and numbered source cues. The prompt asks for idiomatic dialogue, consistent names and register, speaker separation, lyrics and sound labels. Thai and both Chinese scripts have specific language guidance. The extension validates cue IDs and aligns the translations with the original timestamps. Translation incurs charges on your OpenAI API account. Imported subtitle files stay on your device. [Netflix subtitle controls](https://help.netflix.com/en/node/372) · [OpenAI API quickstart](https://developers.openai.com/api/docs/quickstart)
+
 ## How filtering works and privacy
 
-Regular Netflix browsing pages do not expose every card's subtitle list in the page. Using the Netflix session already present in the current tab, the extension reads title IDs from Netflix's official **Browse by Languages** catalog and compares them with the Netflix title IDs found on page cards. Requests are not sent to a third-party server. The extension does not save cookies, login tokens, or complete Netflix responses; `chrome.storage.local` contains compact title-ID and normalized show-name indexes plus the cache metadata needed to scope and validate them.
+Regular Netflix browsing pages do not expose every card's subtitle list in the page. Using the Netflix session already present in the current tab, the extension reads title IDs from Netflix's official **Browse by Languages** catalog and compares them with the Netflix title IDs found on page cards. Card-filter requests go only to Netflix. The extension does not save cookies, login tokens, or complete Netflix responses; `chrome.storage.local` contains compact title-ID and normalized show-name indexes plus the cache metadata needed to scope and validate them.
 
 On the Movies page, the extension compares playback IDs with the subtitle catalogs. On other pages a playback link may point to an episode, so the extension uses the parent show ID when available. For an unresolved link, an exact playback ID or normalized title match can still confirm a language. Cards without enough evidence stay visible.
 
@@ -92,7 +102,7 @@ The extension hides only outer card elements already mounted by Netflix using CS
 
 ## Regional availability
 
-Netflix explains that subtitle availability can depend on location, profile language preferences, the specific title, and the device. Caches are separated by country code and a non-readable hash derived from the current profile and Netflix interface locale; the raw profile ID is not stored. This extension does not change your region, bypass licensing restrictions, or download Netflix video. It reads only the official subtitle catalog currently available to your account and displays local subtitle overlays.
+Netflix explains that subtitle availability can depend on location, profile language preferences, the specific title, and the device. Caches are separated by country code and a non-readable hash derived from the current profile and Netflix interface locale; the raw profile ID is not stored. This extension does not change your region, bypass licensing restrictions, or download Netflix video. Card filtering uses the official catalog available to your account.
 
 TV-show filtering checks whether the complete show appears in the official language catalog; it does not verify every season or episode. A result therefore means that the show offers the selected subtitle language in the current region, not that every episode is guaranteed to have identical availability.
 

@@ -10,6 +10,10 @@
       body { align-items: center; display: flex; font-family: system-ui, sans-serif; justify-content: center; }
       video { background: linear-gradient(135deg, #272727, #090909); height: 100vh; object-fit: contain; width: 100vw; }
       .fixture-title { left: 24px; opacity: .45; position: fixed; top: 20px; }
+      .player-timedtext { bottom: 14%; position: fixed; text-align: center; width: 100%; font-size: 26px; }
+      .player-timedtext-text-container { display: inline-block; }
+      [data-uia="selector-audio-subtitle"] { display: flex; width: fit-content; position: fixed; bottom: 18%; left: 4%; background: #161616; }
+      [data-uia="selector-audio-subtitle"] > section { padding: .5rem 1rem; }
     </style>
     <script>
       history.replaceState(null, "", "/watch/12345678");
@@ -29,16 +33,36 @@
         onChanged: { addListener(listener) { changeListeners.push(listener); } }
       };
       globalThis.chrome.runtime = {
-        onMessage: { addListener() {} }
+        onMessage: { addListener() {} },
+        async sendMessage(message) {
+          if (message.type !== "NCH_TRANSLATE_CUES") return;
+          const translations = {
+            "zh-hans": ["准备好了吗？", "走吧。"], "zh-hant": ["準備好了嗎？", "走吧。"], th: ["พร้อมไหม", "ไปกันเถอะ"]
+          };
+          return { ok: true, translations: message.texts.map(text =>
+            translations[message.target]?.[text === "Are you ready?" ? 0 : 1] || text) };
+        }
       };
     </script>
   </head>
   <body>
     <div class="fixture-title">本地播放器界面测试</div>
-    <video></video>
+    <video><track kind="subtitles" srclang="en" label="English" src="../tests/fixture-en.vtt" default>
+      <track kind="subtitles" srclang="th" label="ไทย" src="../tests/fixture-th.vtt"></video>
+    <div data-uia="selector-audio-subtitle">
+      <section><h3>音频</h3>英语</section>
+      <section><h3>字幕</h3><span data-uia="subtitle-item-en">English</span></section>
+    </div>
+    <div class="player-timedtext"><span class="player-timedtext-text-container" lang="en">Are you ready?</span></div>
     <script src="../src/config.js"></script>
     <script src="../src/subtitle-parser.js"></script>
     <script src="../src/player-toolbar.js"></script>
+    <script src="../src/player-captions.js"></script>
+    <script src="../src/secondary-subtitle-menu.js"></script>
+    <script src="../src/subtitle-images.js"></script>
+    <script src="../src/netflix-subtitle-assets.js"></script>
+    <script src="../src/subtitle-pretranslation.js"></script>
+    <script src="../src/player-translation.js"></script>
     <script src="../src/content.js"></script>
   </body>
 </html>

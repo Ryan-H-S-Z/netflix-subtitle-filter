@@ -1,0 +1,430 @@
+(function exposeSubtitleAssets(root) {
+  "use strict";
+
+  const parser = typeof module === "object" && module.exports
+    ? require("./subtitle-parser.js") : root.NetflixSubtitleTools;
+  const MAX_BYTES = 4 * 1024 * 1024;
+  const MAX_CUES = 50000;
+  const PARAMS = "http://www.w3.org/ns/ttml#parameter";
+  const XML = "http://www.w3.org/XML/1998/namespace";
+
+  function shortLanguage(code) {
+    return typeof code === "string" && /^[a-z]{2,3}(-[a-z0-9]{1,8})*$/i.test(code)
+      ? code.toLowerCase().split("-")[0] : "";
+  }
+
+  function sameLanguage(a, b) {
+    if (shortLanguage(a) !== shortLanguage(b)) return false;
+    if (shortLanguage(a) !== "zh") return true;
+    const script = code => {
+      if (/(?:^|-)(?:hans|cn|sg|my)(?:-|$)/i.test(code)) return "hans";
+      if (/(?:^|-)(?:hant|hk|tw|mo)(?:-|$)/i.test(code)) return "hant";
+      return "";
+    };
+    return !script(a) || !script(b) || script(a) === script(b);
+  }
+
+  function timeSeconds(value, rates) {
+    const clock = /^(\d+):(\d{2}):(\d{2})(?:\.(\d+)|:(\d{2})(?:\.(\d+))?)?$/.exec(value);
+    if (clock) {
+      const [, h, m, s, fraction, frames, subframes] = clock;
+      if (+m >= 60 || +s >= 60) return NaN;
+      return +h * 3600 + +m * 60 + +s + Number("0." + (fraction || 0))
+        + (Number(frames || 0) + Number(subframes || 0) / rates.subFrame) / rates.frame;
+    }
+    const offset = /^(\d+(?:\.\d+)?)(ms|h|m|s|t|f)$/.exec(value);
+    if (!offset) return NaN;
+    const scales = { h: 3600, m: 60, s: 1, ms: 0.001, f: 1 / rates.frame, t: 1 / rates.tick };
+    return +offset[1] * scales[offset[2]];
+  }
+
+  function parseTtml(xml) {
+    const tt = xml.documentElement;
+    if (tt?.localName !== "tt" || xml.getElementsByTagName("parsererror").length) return null;
+    const parameter = name => tt.getAttributeNS(PARAMS, name) || tt.getAttribute("ttp:" + name);
+    if (parameter("timeBase") && parameter("timeBase") !== "media") return null;
+    const ratio = (parameter("frameRateMultiplier") || "1 1").split(/\s+/).map(Number);
+    const frame = Number(parameter("frameRate") || 30) * ratio[0] / ratio[1];
+    const subFrame = Number(parameter("subFrameRate") || 1);
+    const tick = Number(parameter("tickRate") || (parameter("frameRate") ? frame * subFrame : 1));
+    if (![frame, subFrame, tick].every(x => Number.isFinite(x) && x > 0)) return null;
+    const rates = { frame, subFrame, tick };
+    const cues = [];
+    const paragraphs = tt.getElementsByTagNameNS("*", "p");
+    if (!paragraphs.length || paragraphs.length > MAX_CUES) return null;
+    const xmlText = (node, depth = 0) => {
+      if (depth > 32) throw new Error("Subtitle nesting limit");
+      if (node.nodeType === 3 || node.nodeType === 4) return node.nodeValue;
+      if (node.localName === "br") return "\n";
+      return Array.from(node.childNodes, child => xmlText(child, depth + 1)).join("");
+    };
+    for (const p of paragraphs) {
+      const chain = [];
+      for (let node = p; node && node !== tt; node = node.parentElement) {
+        if (chain.length > 32 || node.getAttribute("timeContainer") === "seq") return null;
+        chain.push(node);
+      }
+      let start = 0;
+      let end = Infinity;
+      for (const element of chain.reverse()) {
+        const parentStart = start;
+        if (element.hasAttribute("begin")) start += timeSeconds(element.getAttribute("begin"), rates);
+        if (element.hasAttribute("end")) end = Math.min(end, parentStart + timeSeconds(element.getAttribute("end"), rates));
+        if (element.hasAttribute("dur")) end = Math.min(end, start + timeSeconds(element.getAttribute("dur"), rates));
+      }
+      const text = xmlText(p).trim();
+      if (!text) continue;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+      cues.push({ start, end, text });
+    }
+    return { cues: cues.sort((a, b) => a.start - b.start || a.end - b.end),
+      language: tt.getAttributeNS(XML, "lang") || "" };
+  }
+
+  function parseFile(text) {
+    const data = text.replace(/^\uFEFF/, "").trimStart();
+    if (/^</.test(data)) {
+      if (/<!DOCTYPE/i.test(data)) return null;
+      return parseTtml(new DOMParser().parseFromString(data, "application/xml"));
+    }
+    if (!/^WEBVTT(?:\s|$)/.test(data) && !/^(?:\d+[ \t]*\r?\n)?\d{1,3}:\d\d:\d\d[,.]\d+\s*-->/.test(data)) return null;
+    if (/^X-TIMESTAMP-MAP=/im.test(data)) return null;
+    const cues = parser.parseSrtOrVtt(data);
+    if (cues.length > MAX_CUES) return null;
+    const header = data.split(/\r?\n\r?\n/, 1)[0];
+    return { cues, language: header.match(/^Language:[ \t]*([\w-]+)/im)?.[1] || "" };
+  }
+
+  function allowedUrl(raw, location, native) {
+    if (typeof raw !== "string" || !raw || raw.length > 8192) return null;
+    const url = new URL(raw, location.href);
+    if (url.username || url.password) return null;
+    if (url.origin === location.origin && (url.protocol === "https:" || (native && /^(?:blob|http):$/.test(url.protocol)))) return url.href;
+    return url.protocol === "https:" && /(?:^|\.)nflxvideo\.net$/i.test(url.hostname) ? url.href : null;
+  }
+
+  async function fetchFile(url, signal, image = false) {
+    const limit = image ? 32 * 1024 * 1024 : MAX_BYTES;
+    if (image && !root.NetflixSubtitleImages?.parse) return null;
+    const response = await fetch(url, { mode: "cors", credentials: "omit", redirect: "error", signal });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error("Subtitle request failed");
+    }
+    const range = response.headers.get("content-range")?.match(/^bytes 0-(\d+)\/(\d+)$/i);
+    const fullRange = image && response.status === 206 && range && +range[1] + 1 === +range[2] && +range[2] <= limit;
+    if ((!fullRange && (response.status !== 200 || response.headers.has("content-range"))) || Number(response.headers.get("content-length")) > limit
+      || /^(?:audio\/|video\/|text\/html|application\/(?:json|dash\+xml))/i.test(response.headers.get("content-type") || "")) {
+      await response.body?.cancel();
+      return null;
+    }
+    const reader = response.body?.getReader();
+    if (!reader) return null;
+    let size = 0;
+    const chunks = [];
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (signal.aborted || size > limit || (image && !chunks.length && value.length >= 4
+        && (value[0] !== 80 || value[1] !== 75 || value[2] !== 3 || value[3] !== 4))) {
+        await reader.cancel(); return null;
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(size);
+    let cursor = 0;
+    for (const chunk of chunks) { bytes.set(chunk, cursor); cursor += chunk.length; }
+    if (image) {
+      if (bytes[0] !== 80 || bytes[1] !== 75 || bytes[2] !== 3 || bytes[3] !== 4 || (fullRange && size !== +range[2])) return null;
+      try {
+        const result = await root.NetflixSubtitleImages.parse(bytes);
+        return result?.imageTrack && result.cues?.length <= MAX_CUES ? result : null;
+      } catch { return null; }
+    }
+    const encoding = bytes[0] === 255 && bytes[1] === 254 ? "utf-16le"
+      : bytes[0] === 254 && bytes[1] === 255 ? "utf-16be" : "utf-8";
+    try { return parseFile(new TextDecoder(encoding, { fatal: true }).decode(bytes)); }
+    catch { return null; }
+  }
+
+  function playerAssets(win, watchId, signal, options = {}) {
+    const id = win.crypto.randomUUID();
+    return new Promise(resolve => {
+      function finish(value) {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", stop);
+        win.removeEventListener("message", receive);
+        resolve(value);
+      }
+      function stop() { finish(null); }
+      function receive(event) {
+        const data = event.data;
+        if (event.source === win && event.origin === win.location.origin && data?.type === "NCH_SUBTITLE_ASSET"
+          && data.id === id && data.watchId === watchId && Array.isArray(data.candidates)) finish(data);
+      }
+      const timer = setTimeout(stop, 650);
+      win.addEventListener("message", receive);
+      signal?.addEventListener("abort", stop, { once: true });
+      if (signal?.aborted) { stop(); return; }
+      if (options.command) {
+        win.dispatchEvent(new win.CustomEvent("nch-select-subtitle-track", {
+          detail: JSON.stringify({ ...options.command, id, watchId })
+        }));
+      } else {
+        win.postMessage({ type: "NCH_GET_SUBTITLE_ASSET", id, watchId, ...options }, win.location.origin);
+      }
+    });
+  }
+
+  async function describe(video, watchId, signal) {
+    const doc = video?.ownerDocument;
+    const valid = () => video?.isConnected && !signal?.aborted && /^\d+$/.test(watchId)
+      && doc.location.pathname.match(/^\/watch\/(\d+)(?:\/|$)/)?.[1] === String(watchId);
+    if (!valid()) return {};
+    try {
+      const result = await playerAssets(doc.defaultView, String(watchId), signal, { onlyLanguages: true });
+      if (!valid()) return {};
+      const tracks = Array.from(result?.tracks || []).filter(entry => shortLanguage(entry?.language) && typeof entry.label === "string")
+        .map(entry => ({ id: entry.id, label: entry.label, language: entry.language,
+          ...(entry.isImageBased === true ? { isImageBased: true } : {}) }));
+      const native = Array.from(video.textTracks || []).filter(officialNative);
+      for (const track of native) {
+        if (shortLanguage(track.language) && !tracks.some(entry => entry.language === track.language.toLowerCase())) {
+          tracks.push({ language: track.language.toLowerCase(), label: track.label || track.language, id: track.id || "" });
+        }
+      }
+      const showing = native.find(track => track.mode === "showing" && shortLanguage(track.language));
+      return {
+        originalLanguage: shortLanguage(result?.originalLanguage) ? result.originalLanguage : "",
+        currentLanguage: shortLanguage(result?.language) ? result.language : showing?.language.toLowerCase() || "",
+        currentTrackId: result?.trackId || showing?.id || "",
+        defaultLanguage: shortLanguage(result?.defaultLanguage) ? result.defaultLanguage : "", tracks
+      };
+    } catch { return {}; }
+  }
+
+  function dialogueEvidence(video) {
+    const scope = video.closest?.('.watch-video, [data-uia="player"]');
+    if (!scope || video.seeking) return null;
+    let nodes = scope.querySelectorAll('.player-timedtext-text-container, [data-uia="player-timedtext-text-container"]');
+    if (!nodes.length) nodes = scope.querySelectorAll('.player-timedtext, [data-uia="player-timedtext"]');
+    const lines = Array.from(nodes).filter(node => node.getClientRects().length
+      && node.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) !== false);
+    const text = dialogueText(lines.map(node => node.innerText).join(" "));
+    // A short interjection or a music glyph is weak evidence of title identity.
+    const caption = lines[0];
+    const marked = caption?.closest("[lang]");
+    const layer = caption?.closest('.player-timedtext, [data-uia="player-timedtext"]');
+    const language = marked === caption || (marked && layer?.contains(marked)) ? marked?.lang : "";
+    return text.length >= 12 || (text.match(/[\p{Script=Han}\p{Script=Thai}\p{Script=Hiragana}\p{Script=Katakana}]/gu) || []).length >= 6
+      ? { text, time: video.currentTime, language } : null;
+  }
+
+  function dialogueText(text) {
+    return text.normalize("NFC").replace(/[\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "").replace(/\s+/g, " ").trim();
+  }
+
+  function officialNative(track) {
+    return track && ["subtitles", "captions"].includes(track.kind) && !["本地字幕", "字幕译文", "第二字幕"].includes(track.label)
+      && !/\bforced\b|\[fn\]|强制|強制|บังคับ/i.test(track.label || "");
+  }
+
+  async function load(video, { track, source, watchId, language, signal, onDiagnostic, secondary, triedUrls } = {}) {
+    const doc = video?.ownerDocument;
+    if (!doc || !/^\d+$/.test(watchId) || signal?.aborted) return null;
+    watchId = String(watchId);
+    const src = video.currentSrc;
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    const current = () => !controller.signal.aborted && video.isConnected && video.currentSrc === src
+      && doc.location.pathname.match(/^\/watch\/(\d+)(?:\/|$)/)?.[1] === watchId;
+    signal?.addEventListener("abort", abort, { once: true });
+    const timer = setTimeout(abort, 8000);
+    const requested = shortLanguage(source) && source !== "und" ? source : "";
+    const tried = triedUrls || new Set();
+    const dialogue = dialogueEvidence(video);
+    const confirmed = [language, track?.language, dialogue?.language].find(tag => shortLanguage(tag) && tag !== "und") || "";
+    const expected = requested || confirmed;
+    let reason = "no_link";
+    function fail(code) {
+      try { onDiagnostic?.(code); } catch { /* Diagnostic reporting is optional. */ }
+      return null;
+    }
+    function validated(file, knownLanguage, verifyDialogue, verifiedLanguage) {
+      if (!file?.cues.length) { reason = "invalid_file"; return null; }
+      const declared = shortLanguage(file.language) && file.language;
+      if (declared && knownLanguage && !sameLanguage(declared, knownLanguage)) { reason = "identity_mismatch"; return null; }
+      if (verifyDialogue) {
+        if (!dialogue || !knownLanguage || (!declared && !verifiedLanguage)) { reason = "needs_dialogue"; return null; }
+        const active = file.cues.filter(cue => cue.start <= dialogue.time && dialogue.time < cue.end);
+        if (dialogueText(active.map(cue => cue.text).join(" ")) !== dialogue.text) { reason = "identity_mismatch"; return null; }
+      }
+      return { cues: file.cues, language: file.language || knownLanguage, ...(file.imageTrack ? { imageTrack: file.imageTrack } : {}) };
+    }
+    async function read(raw, knownLanguage, native, verifyDialogue, verifiedLanguage = "", image = false) {
+      if (!current()) return null;
+      if (verifyDialogue && (!dialogue || !knownLanguage)) { reason = "needs_dialogue"; return null; }
+      const url = allowedUrl(raw, doc.location, native);
+      if (!url || tried.has(url)) return null;
+      tried.add(url);
+      try {
+        const file = await fetchFile(url, controller.signal, image);
+        return current() ? validated(file, knownLanguage, verifyDialogue, verifiedLanguage) : null;
+      } catch { reason = "fetch_failed"; return null; }
+    }
+    try {
+      if (!current()) return null;
+      const elements = Array.from(video.querySelectorAll("track[src]")).filter(element => {
+        const lang = element.srclang || element.track?.language;
+        return officialNative(element) && !element.dataset.nchTranslation && !element.dataset.nchLocal
+          && (secondary ? !secondary.trackId || element.track?.id === secondary.trackId
+            : track ? element.track === track : element.track?.mode === "showing")
+          && (!expected || sameLanguage(lang, expected));
+      });
+      if (elements.length === 1) {
+        const node = elements[0];
+        if (secondary && node.readyState === 2 && node.parentElement === video) {
+          const items = node.track?.cues;
+          if (items?.length && items.length <= MAX_CUES) {
+            const cues = Array.from(items, cue => ({ start: cue.startTime, end: cue.endTime, text: cue.text }));
+            if (cues.every(c => Number.isFinite(c.start) && Number.isFinite(c.end) && c.start >= 0 && c.end > c.start
+              && typeof c.text === "string" && c.text.trim())) return { language: node.srclang || node.track.language, cues };
+          }
+        }
+        const native = await read(node.src, node.srclang || node.track.language, true, false);
+        if (native && node.parentElement === video && (secondary || node.track.mode !== "disabled")) return native;
+      }
+      if (!current()) return null;
+      const player = await playerAssets(doc.defaultView, watchId, controller.signal, { secondary });
+      const active = shortLanguage(player?.language) && player.language;
+      if (!current() || (expected && active && !sameLanguage(active, expected))) return fail("track_changed");
+      const captured = [];
+      let result;
+      for (const item of player?.candidates.slice(0, 8) || []) {
+        if (item?.evidence === "captured" && /^\d{1,16}$/.test(item.captureId)) {
+          const useDialogue = dialogue && (!secondary || player.displayed);
+          if ((!useDialogue && !item.uniqueTrack) || !(active || expected)) { reason = "needs_dialogue"; continue; }
+          const record = await playerAssets(doc.defaultView, watchId, controller.signal, { captureId: item.captureId });
+          if (!current()) return fail("track_changed");
+          if (typeof record?.capturedText === "string" && record.capturedText.length <= MAX_BYTES) {
+            try {
+              const file = parseFile(record.capturedText);
+              const unique = item.uniqueTrack === true && shortLanguage(file?.language) && active
+                && sameLanguage(file.language, active);
+              const verified = (unique || useDialogue) && validated(file, active || expected, !unique || (!secondary && !!useDialogue), active || confirmed);
+              if (verified) captured.push(verified);
+            } catch { reason = "invalid_file"; }
+          }
+        } else if (item?.evidence === "track" || (item?.evidence === "image" && secondary?.allowImages)
+          || (item?.evidence === "dialogue" && !captured.length)) {
+          result = await read(item.url, active || expected, false, item.evidence === "dialogue", active || confirmed, item.evidence === "image");
+          if (result) break;
+        }
+      }
+      if (captured.length > 1) return fail("identity_mismatch");
+      result ||= captured[0];
+      if (result) {
+        if (player.trackId || active) {
+          const latest = await playerAssets(doc.defaultView, watchId, controller.signal, { onlyLanguages: true, secondary });
+          if (!latest || latest.trackId !== player.trackId || latest.language !== player.language) return fail("track_changed");
+        }
+        return current() ? result : fail("track_changed");
+      }
+    } catch { /* Unsupported layouts and CORS failures leave live captions available. */ }
+    finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
+    return fail(reason);
+  }
+
+  const secondaryLoads = new WeakMap();
+
+  function waitForAsset(win, signal) {
+    if (signal?.aborted) return Promise.resolve();
+    return new Promise(resolve => {
+      function done() {
+        clearTimeout(timer);
+        win.removeEventListener("nch-subtitle-asset-ready", done);
+        signal?.removeEventListener("abort", done);
+        resolve();
+      }
+      const timer = setTimeout(done, 150);
+      win.addEventListener("nch-subtitle-asset-ready", done, { once: true });
+      signal?.addEventListener("abort", done, { once: true });
+    });
+  }
+
+  async function loadSecondary(video, { language, source = "auto", trackId, watchId, signal, onDiagnostic, allowImages = false } = {}) {
+    const doc = video?.ownerDocument;
+    const win = doc?.defaultView;
+    watchId = String(watchId);
+    const initialSrc = video?.currentSrc;
+    const sameTitle = () => doc?.location.pathname.match(/^\/watch\/(\d+)(?:\/|$)/)?.[1] === watchId;
+    const valid = () => sameTitle() && video.isConnected && video.currentSrc === initialSrc && !signal?.aborted;
+    const fail = reason => { try { onDiagnostic?.(reason); } catch {} return null; };
+    if (!win || !valid()) return null;
+    const meta = await describe(video, watchId, signal);
+    const native = Array.from(video.textTracks || []).find(track => officialNative(track) && track.mode === "showing");
+    const current = meta.currentLanguage || native?.language;
+    const requested = language || source;
+    const available = (meta.tracks || []).filter(track => allowImages || !track.isImageBased);
+    const automatic = [meta.originalLanguage, meta.defaultLanguage, current, "en", available[0]?.language]
+      .find(code => code && available.some(track => sameLanguage(track.language, code)));
+    const wanted = requested === "current" ? current
+      : ["auto", "original"].includes(requested) ? automatic
+      : requested;
+    if (!valid()) return null;
+    const matches = (meta.tracks || []).filter(entry => (!trackId || entry.id === trackId)
+      && (wanted ? sameLanguage(entry.language, wanted) : ["auto", "original"].includes(requested)));
+    if (!allowImages && matches.length && matches.every(entry => entry.isImageBased)) return fail("image_source");
+    if (!shortLanguage(wanted)) return fail("source_unavailable");
+    const secondary = { language: wanted, trackId: typeof trackId === "string" ? trackId : "", allowImages: allowImages === true };
+    const triedUrls = new Set();
+    let reason = "no_link";
+    const read = () => load(video, { source: wanted, watchId, signal, secondary, triedUrls, onDiagnostic: code => { reason = code; } });
+    const existing = await read();
+    if (existing || !valid()) return existing;
+    if (typeof win.CustomEvent !== "function") return fail(reason);
+    const previous = secondaryLoads.get(video);
+    const work = (async () => {
+      if (previous) {
+        await previous.catch(() => {});
+        if (!valid()) return null;
+        const shared = await read();
+        if (shared) return shared;
+      }
+      if (!valid()) return null;
+      const token = win.crypto.randomUUID();
+      let issued = false;
+      try {
+        issued = true; // Release even if cancellation races the acknowledgment.
+        const reply = await playerAssets(win, watchId, signal, { command: { action: "borrow", token, ...secondary } });
+        if (reply?.selection?.status !== "started") return fail(reply?.selection?.status === "unavailable" ? "source_unavailable" : reason);
+        const until = Date.now() + 2450;
+        do {
+          if (!valid()) return null;
+          const file = await read();
+          if (file && valid()) return file;
+          await waitForAsset(win, signal);
+        } while (valid() && Date.now() < until);
+        return fail(reason);
+      } finally {
+        if (issued && sameTitle()) {
+          // Restoration still runs if its requesting overlay has been disabled.
+          for (let i = 0; i < 28 && sameTitle(); i++) {
+            const reply = await playerAssets(win, watchId, null, { command: { action: "release", token } });
+            if (reply?.selection?.status === "restore_failed") return fail("restore_failed");
+            if (reply?.selection?.status !== "pending") break;
+            await new Promise(resolve => setTimeout(resolve, 75));
+          }
+        }
+      }
+    })();
+    secondaryLoads.set(video, work);
+    try { return await work; }
+    finally { if (secondaryLoads.get(video) === work) secondaryLoads.delete(video); }
+  }
+
+  const api = Object.freeze({ load, describe, parseFile, loadSecondary });
+  if (typeof module === "object" && module.exports) module.exports = api;
+  root.NetflixSubtitleAssets = api;
+})(globalThis);

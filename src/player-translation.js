@@ -1,0 +1,458 @@
+(function exposePlayerTranslation(root) {
+  "use strict";
+
+  const messages = {
+    off: "可同时显示 Netflix 原字幕和第二字幕。选择 AI 整轨翻译会将片名和原字幕发送给 OpenAI，按 API 用量计费。",
+    waiting: "正在等待播放器。",
+    source_unavailable: "本片没有可读取的所选原字幕，请选择另一种原字幕。",
+    bulk_loading: "正在读取整条官方字幕…",
+    bulk_unavailable: "暂未取得完整文本字幕。可重新加载影片页后再试，或选择其他原字幕。",
+    bulk_invalid: "此字幕轨超过整轨翻译支持的大小。",
+    bulk_progress: "正在预译整条字幕",
+    bulk_ready: "整轨翻译已就绪",
+    official_ready: "Netflix 官方第二字幕已就绪",
+    no_key: "请先在扩展弹窗保存 OpenAI API 密钥，然后重新开启翻译。",
+    permission: "请在扩展弹窗重新保存密钥，并允许访问 OpenAI。",
+    auth: "OpenAI 拒绝了密钥，请在扩展弹窗更换密钥后重新开启翻译。",
+    rate_limit: "OpenAI 返回用量或频率限制，请检查 API 额度或稍后再试。",
+    network: "暂时无法连接 OpenAI。",
+    api: "OpenAI 暂时未能返回译文。",
+    invalid: "这段字幕无法翻译。"
+  };
+
+  function bounded(value, min, max, fallback) {
+    return Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback;
+  }
+
+  const assetReasons = {
+    restore_failed: "Netflix 未能恢复原先的主字幕，可在播放器的字幕菜单重新选择。",
+    image_source: "这条原字幕只有图片。请选择有完整文本的原字幕来翻译。",
+    no_link: "尚未看到此轨的字幕文件。可刷新影片页，让扩展从播放器启动时开始识别。",
+    needs_dialogue: "发现了候选字幕文件，正在等待一句对白来核对轨道。",
+    fetch_failed: "发现了字幕链接，但浏览器未能读取文件。可刷新影片页后重试。",
+    invalid_file: "读取到了响应，但其中没有受支持的完整文本时间轴。",
+    track_changed: "影片或原字幕已切换，正在重新确认字幕。",
+    identity_mismatch: "候选文件与当前原字幕的语言或播放时间不符。"
+  };
+
+  function mount({ shadow, getVideoId, saveSettings }) {
+    const config = root.NetflixSubtitleConfig;
+    const defaults = config.DEFAULT_SETTINGS;
+    const controls = document.createElement("section");
+    controls.className = "translation-controls";
+    controls.innerHTML = `
+      <h2>第二字幕</h2>
+      <div class="row spread"><label for="nch-translate-target">第二语言</label><select id="nch-translate-target"></select></div>
+      <div class="row spread" id="nch-source-row"><label for="nch-translate-source">翻译原字幕</label><select id="nch-translate-source">
+        <option value="original">原语言或默认字幕</option><option value="current">Netflix 当前字幕</option>
+        <option value="en">英语</option><option value="th">泰语</option>
+      </select></div>
+      <div class="row"><button type="button" class="accent" id="nch-translate-start">开始整轨翻译</button>
+        <button type="button" id="nch-translate-stop" hidden>关闭第二字幕</button></div>
+      <div class="row spread"><label for="nch-translate-side">第二字幕位置</label><select id="nch-translate-side">
+        <option value="above">原字幕上方</option><option value="below">原字幕下方</option>
+      </select></div>
+      <div class="row spread"><label for="nch-translate-height">高度微调</label>
+        <input type="range" id="nch-translate-height" min="-25" max="25" step="1"><output class="value" for="nch-translate-height"></output></div>
+      <div class="row spread"><label for="nch-translate-size">第二字幕字号</label>
+        <input type="range" id="nch-translate-size" min="16" max="72" step="1"><output class="value" for="nch-translate-size"></output></div>
+      <p class="translation-status" role="status"></p>`;
+    shadow.getElementById("watch-controls").prepend(controls);
+    const start = controls.querySelector("#nch-translate-start");
+    const stop = controls.querySelector("#nch-translate-stop");
+    const sourceRow = controls.querySelector("#nch-source-row");
+    const source = controls.querySelector("#nch-translate-source");
+    const target = controls.querySelector("#nch-translate-target");
+    const side = controls.querySelector("#nch-translate-side");
+    const height = controls.querySelector("#nch-translate-height");
+    const size = controls.querySelector("#nch-translate-size");
+    const status = controls.querySelector(".translation-status");
+    const layer = document.createElement("div");
+    layer.className = "subtitle-layer translation-layer";
+    layer.hidden = true;
+    const caption = document.createElement("span");
+    caption.className = "subtitle-text";
+    layer.appendChild(caption);
+    shadow.appendChild(layer);
+    let enabledFor = null;
+    let currentVideo = null;
+    let displayed = { text: "", status: "off", anchor: null };
+    let imageSource = null;
+    let imageSignature = "";
+    let nativeElement = null;
+    let nativeCue = null;
+    let currentTitle = "";
+    let titleWatchId = null;
+    let nextTitleCheck = 0;
+    let activeKind = "off";
+    let activeTarget = "";
+    let activeTrackId = "";
+    let activeSource = defaults.translationSource;
+    let pickerSignature = "";
+    let nextMenuCheck = 0;
+    let settingsSnapshot = defaults;
+    let commandRevision = 0;
+    let metadataWatch = null;
+    let metadataRequest = null;
+    let metadata = {};
+    let metadataRetry = 0;
+
+
+    function readPlayerMetadata(video, watchId, enabled) {
+      if (watchId !== metadataWatch) {
+        metadataRequest?.abort();
+        metadataRequest = null;
+        metadataWatch = watchId;
+        metadata = {};
+        metadataRetry = 0;
+        pickerSignature = "";
+      }
+      if (enabled && video && !metadataRequest && Date.now() >= metadataRetry) {
+        const aborter = new AbortController();
+        metadataRequest = aborter;
+        metadataRetry = Date.now() + (metadata.tracks?.length ? 10000 : 2000);
+        root.NetflixSubtitleAssets.describe(video, watchId, aborter.signal).then(result => {
+          if (metadataRequest === aborter && getVideoId() === watchId) {
+            if (result?.tracks?.length || !metadata.tracks?.length) metadata = result || {};
+            updatePickers();
+            nativeMenu.update();
+          }
+        }).catch(() => {}).finally(() => {
+          if (metadataRequest === aborter) {
+            metadataRequest = null;
+          }
+        });
+      }
+      return metadata;
+    }
+
+    function readTitle(video, watchId) {
+      if (watchId !== titleWatchId) {
+        currentTitle = "";
+        titleWatchId = watchId;
+        nextTitleCheck = 0;
+      }
+      if (!video || currentTitle || Date.now() < nextTitleCheck) return currentTitle;
+      nextTitleCheck = Date.now() + 2000;
+      const scope = video.closest('.watch-video, [data-uia="player"]') || document;
+      const node = scope.querySelector('[data-uia="video-title"], [data-uia="player-title"], .watch-video--title');
+      const name = node?.innerText || document.title.replace(/\s*[-|–]\s*Netflix\s*$/i, "");
+      currentTitle = /^(?:Netflix)?$/i.test(name.trim()) ? "" : name.replace(/\s+/g, " ").trim().slice(0, 180);
+      return currentTitle;
+    }
+
+    function clearNative() {
+      if (nativeElement) {
+        nativeElement.track.mode = "disabled";
+        nativeElement.parentElement?.style.removeProperty("--nch-online-translation-size");
+        nativeElement.remove();
+        nativeElement = null;
+        nativeCue = null;
+      }
+    }
+
+    // A full-screen video element is painted above the document, including our shadow host.
+    function renderVideoFullscreen(video, text, line) {
+      if (typeof VTTCue !== "function") return;
+      if (nativeElement?.parentNode !== video) {
+        clearNative();
+        nativeElement = document.createElement("track");
+        nativeElement.kind = "captions";
+        nativeElement.label = "第二字幕";
+        nativeElement.srclang = activeTarget;
+        nativeElement.dataset.nchTranslation = "true";
+        video.appendChild(nativeElement);
+        nativeElement.track.mode = "showing";
+      }
+      const t = video.currentTime;
+      const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      const literal = `<c.nch-online-translation>${escaped}</c>`;
+      const fontSize = size.value + "px";
+      if (video.style.getPropertyValue("--nch-online-translation-size") !== fontSize) {
+        video.style.setProperty("--nch-online-translation-size", fontSize);
+      }
+      // Chromium can clear a programmatic cue as a newly appended track initializes.
+      if (nativeCue && nativeCue.track !== nativeElement.track) nativeCue = null;
+      if (!nativeCue || nativeCue.text !== literal || t < nativeCue.startTime || t >= nativeCue.endTime) {
+        if (nativeCue) nativeElement.track.removeCue(nativeCue);
+        nativeCue = new VTTCue(t, t + 1, literal);
+        nativeCue.snapToLines = false;
+        nativeElement.track.addCue(nativeCue);
+      } else if (nativeCue.endTime < t + 0.5) {
+        nativeCue.endTime = t + 1;
+      }
+      const nextLine = Math.min(96, Math.max(0, line));
+      if (nativeCue.line !== nextLine) nativeCue.line = nextLine;
+    }
+
+    function showImages(track, rows, frameWidth) {
+      const signature = JSON.stringify(rows.map(row => row.image));
+      if (imageSource !== track || imageSignature !== signature) {
+        imageSource = track;
+        imageSignature = signature;
+        caption.replaceChildren();
+        caption.style.background = "transparent";
+        caption.style.padding = "0";
+        for (const row of rows) {
+          const canvas = document.createElement("canvas");
+          canvas.style.cssText = "display:block;margin:auto;max-width:100%;height:auto";
+          canvas.width = row.width;
+          canvas.height = row.height;
+          caption.append(canvas);
+          track.getImage(row.image).then(bitmap => {
+            try {
+              if (canvas.parentNode === caption) canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+            } finally { bitmap.close(); }
+          }).catch(() => {
+            if (canvas.parentNode === caption) status.textContent = "此图片字幕无法读取。";
+          });
+        }
+      }
+      rows.forEach((row, index) => {
+        caption.children[index].style.width = Math.round(frameWidth * row.width / track.width * Number(size.value) / 30) + "px";
+      });
+    }
+
+    function render() {
+      const active = enabledFor && enabledFor === getVideoId();
+      const text = active && displayed.text;
+      const images = active && displayed.images?.length ? displayed.images : null;
+      if (!images && imageSource) {
+        imageSource = null;
+        imageSignature = "";
+        caption.replaceChildren();
+        caption.style.removeProperty("background");
+        caption.style.removeProperty("padding");
+      }
+      if ((!text && !images) || !currentVideo?.isConnected) {
+        layer.hidden = true;
+        clearNative();
+        return;
+      }
+
+      const above = side.value === "above";
+      const offset = Number(height.value);
+      if (document.fullscreenElement === currentVideo) {
+        layer.hidden = true;
+        if (text) renderVideoFullscreen(currentVideo, text, (above ? 79 : 94) - offset);
+        else {
+          clearNative();
+          status.textContent = "此浏览器只支持在播放器窗口或播放器全屏中叠加图片字幕。";
+        }
+        return;
+      }
+      clearNative();
+      const frame = currentVideo.getBoundingClientRect();
+      const top = Math.max(0, frame.top);
+      const bottom = Math.min(window.innerHeight, frame.bottom);
+      const left = Math.max(0, frame.left);
+      const width = Math.min(window.innerWidth, frame.right) - left;
+      const frameHeight = bottom - top;
+      if (width <= 0 || frameHeight <= 0) {
+        layer.hidden = true;
+        return;
+      }
+      if (images) showImages(displayed.imageTrack, images, width);
+      else if (caption.textContent !== text) caption.textContent = text;
+      layer.style.left = (left + width * 0.04) + "px";
+      layer.style.width = (width * 0.92) + "px";
+      layer.hidden = false;
+      const labelHeight = layer.getBoundingClientRect().height;
+      const anchor = displayed.anchor?.isConnected ? displayed.anchor.getBoundingClientRect() : null;
+      const hasAnchor = anchor && anchor.height > 0 && anchor.height < frameHeight / 2
+        && anchor.bottom > top && anchor.top < bottom;
+      const anchorTop = hasAnchor ? anchor.top : bottom - frameHeight * 0.12;
+      const anchorBottom = hasAnchor ? anchor.bottom : bottom - frameHeight * 0.07;
+      const y = (above ? anchorTop - labelHeight - 5 : anchorBottom + 5) - frameHeight * offset / 100;
+      layer.style.top = Math.max(top, Math.min(bottom - labelHeight, y)) + "px";
+    }
+
+    function optionDetails() {
+      const option = target.selectedOptions[0];
+      return { kind: option?.dataset.kind || "ai", target: option?.dataset.language || defaults.translationTarget,
+        trackId: option?.dataset.trackId || "" };
+    }
+
+    function selectOption(kind, language, trackId = "") {
+      const choices = Array.from(target.options);
+      const exact = choices.find(option => option.dataset.kind === kind && option.dataset.language === language
+        && (!trackId || option.dataset.trackId === trackId));
+      const byLanguage = choices.find(option => option.dataset.language === language)
+        || choices.find(option => config.matchOfficialLanguage([{ language: option.dataset.language }], language));
+      target.value = (exact || byLanguage || choices[0])?.value || "";
+      const official = optionDetails().kind === "official";
+      sourceRow.hidden = official;
+      start.textContent = official ? "加载官方字幕" : "开始 AI 整轨翻译";
+    }
+
+    function updatePickers() {
+      const available = metadata.tracks || [];
+      const signature = JSON.stringify(available);
+      if (signature === pickerSignature) return;
+      const previous = optionDetails();
+      pickerSignature = signature;
+      target.replaceChildren();
+      function add(group, kind, language, label, id = "") {
+        const option = new Option(label, kind + ":" + (id || language));
+        Object.assign(option.dataset, { kind, language, trackId: id });
+        group.append(option);
+      }
+      const official = document.createElement("optgroup");
+      official.label = "Netflix 官方字幕";
+      const ai = document.createElement("optgroup");
+      ai.label = "AI 整轨翻译";
+      for (const item of available) add(official, "official", item.language, item.label || item.language, item.id);
+      for (const item of Object.values(config.LANGUAGES)) {
+        if (!config.matchOfficialLanguage(available, item.code)) add(ai, "ai", item.code, item.label);
+      }
+      if (official.children.length) target.append(official);
+      if (ai.children.length) target.append(ai);
+      const preferredSource = enabledFor && activeKind === "ai" ? activeSource : settingsSnapshot.translationSource;
+      while (source.options.length > 4) source.remove(4);
+      for (const item of available) {
+        if (!item.isImageBased && ![...source.options].some(option => option.value === item.language)) source.add(new Option(item.label || item.language, item.language));
+      }
+      source.value = [...source.options].some(option => option.value === preferredSource) ? preferredSource : "original";
+      selectOption(enabledFor ? activeKind : previous.kind, enabledFor ? activeTarget : previous.target,
+        enabledFor ? activeTrackId : previous.trackId);
+    }
+
+    function translate(texts, targetLanguage, context, promptInfo) {
+      if (activeKind !== "ai" || !enabledFor || enabledFor !== getVideoId()) return { ok: false, error: "permission" };
+      return chrome.runtime.sendMessage({
+        type: "NCH_TRANSLATE_CUES", texts, target: targetLanguage, context,
+        title: (promptInfo.title || "").trim().slice(0, 180) || undefined, sourceLanguage: promptInfo.sourceLanguage
+      });
+    }
+
+    function present(result) {
+      displayed = result;
+      const progress = result.total ? `（${result.done}/${result.total} 条）` : "";
+      const message = (assetReasons[result.reason] || messages[result.reason] || messages[result.status] || messages.api) + progress;
+      if (status.textContent !== message) status.textContent = message;
+      render();
+    }
+    const bulk = root.NetflixSubtitlePretranslation.createController({
+      loadFile: (video, options) => root.NetflixSubtitleAssets.loadSecondary(video, options), translate
+    });
+    window.addEventListener("nch-subtitle-asset-ready", bulk.noteAsset);
+
+    function setSettings(settings) {
+      settingsSnapshot = settings;
+      updatePickers();
+      if (!enabledFor) {
+        const preferred = settings.translationSource;
+        source.value = [...source.options].some(option => option.value === preferred) ? preferred : "original";
+        selectOption("", settings.translationTarget || defaults.translationTarget);
+      }
+      side.value = settings.translationPlacement === "below" ? "below" : "above";
+      height.value = bounded(settings.translationOffset, -25, 25, defaults.translationOffset);
+      size.value = bounded(settings.translationFontSize, 16, 72, defaults.translationFontSize);
+      previewStyle();
+    }
+
+    function previewStyle() {
+      height.nextElementSibling.value = height.value + "%";
+      size.nextElementSibling.value = size.value + "px";
+      layer.style.setProperty("--translation-size", size.value + "px");
+      render();
+    }
+
+    function update(video, watchId) {
+      if (enabledFor && enabledFor !== watchId) {
+        commandRevision++;
+        enabledFor = null;
+        activeKind = "off";
+        stop.hidden = true;
+        setSettings(settingsSnapshot);
+      }
+      currentVideo = video;
+      const details = readPlayerMetadata(video, watchId, Boolean(watchId));
+      if (Date.now() >= nextMenuCheck) {
+        nativeMenu.update();
+        nextMenuCheck = Date.now() + 350;
+      }
+      const result = bulk.update({ video, watchId, source: activeSource, target: activeTarget, kind: activeKind,
+        trackId: activeTrackId, enabled: Boolean(enabledFor), title: enabledFor ? details.title || readTitle(video, watchId) : "" });
+      if (result.text || result.images?.length) result.anchor = root.NetflixPlayerCaptions.findAnchor(video, side.value);
+      present(enabledFor && !video ? { status: "waiting", text: "" } : result);
+    }
+
+    function getState() {
+      const watchId = getVideoId();
+      const enabled = Boolean(watchId && enabledFor === watchId);
+      const available = metadataWatch === watchId ? metadata.tracks || [] : [];
+      return { ok: true, watchId, enabled, kind: enabled ? activeKind : "off", mode: "whole",
+        source: enabled && activeKind === "ai" ? activeSource : source.value, target: enabled ? activeTarget : optionDetails().target,
+        language: enabled ? activeTarget : "", trackId: enabled ? activeTrackId : "",
+        currentLanguage: metadataWatch === watchId ? metadata.currentLanguage || "" : "",
+        currentTrackId: metadataWatch === watchId ? metadata.currentTrackId || "" : "",
+        available, inventoryReady: Boolean(available.length),
+        status: enabled ? displayed.status : "off", reason: enabled ? displayed.reason || "" : "",
+        statusText: enabled ? status.textContent : messages.off,
+        done: enabled ? displayed.done || 0 : 0, total: enabled ? displayed.total || 0 : 0 };
+    }
+
+    async function setFromPopup(message) {
+      const watchId = getVideoId();
+      if (!watchId || message.watchId !== watchId) return { ok: false, error: "not_watch" };
+      const kind = message.kind || (message.enabled ? "ai" : "off");
+      if (!["official", "ai", "off"].includes(kind)) return { ok: false, error: "invalid" };
+      const revision = ++commandRevision;
+      const available = getState().available;
+      const requested = message.target;
+      const official = available.find(item => item.language === requested && (!message.trackId || item.id === message.trackId));
+      const original = message.source || source.value || "original";
+      if (kind === "official" && !official) return { ok: false, error: "invalid" };
+      if (kind === "ai" && (!Object.hasOwn(config.LANGUAGES, requested) || config.matchOfficialLanguage(available, requested)
+        || (!["original", "current", "en", "th"].includes(original) && !available.some(item => item.language === original)))) {
+        return { ok: false, error: "invalid" };
+      }
+      if (kind !== "off") {
+        const preferences = { translationTarget: requested, translationMode: "whole" };
+        if (kind === "ai") preferences.translationSource = original;
+        try { await saveSettings(preferences); } catch { return { ok: false, error: "preferences" }; }
+      }
+      if (getVideoId() !== watchId) return { ok: false, error: "not_watch" };
+      if (revision !== commandRevision) return getState();
+      // An explicit retry restarts discovery after a failed read without restarting a healthy job.
+      if (enabledFor && !["bulk_loading", "bulk_progress", "bulk_ready", "official_ready"].includes(displayed.status)) {
+        bulk.update({ video: currentVideo, watchId, enabled: false, kind: activeKind, source: activeSource,
+          target: activeTarget, trackId: activeTrackId });
+      }
+      enabledFor = kind === "off" ? null : watchId;
+      activeKind = kind;
+      activeTarget = requested || activeTarget;
+      activeTrackId = official && kind === "official" ? official.id || "" : "";
+      activeSource = kind === "ai" ? original : "current";
+      stop.hidden = !enabledFor;
+      if (enabledFor) {
+        selectOption(kind, activeTarget, activeTrackId);
+        if (kind === "ai") source.value = activeSource;
+      }
+      update(currentVideo, watchId);
+      nativeMenu.update();
+      return getState();
+    }
+
+    const nativeMenu = root.NetflixSecondarySubtitleMenu.create({ document, getState,
+      onSelect: choice => setFromPopup({ ...choice, watchId: getVideoId(), enabled: choice.kind !== "off" }) });
+    target.addEventListener("change", () => {
+      const choice = optionDetails();
+      selectOption(choice.kind, choice.target, choice.trackId);
+    });
+    start.addEventListener("click", () => setFromPopup({ ...optionDetails(), watchId: getVideoId(), enabled: true, source: source.value }));
+    stop.addEventListener("click", () => setFromPopup({ kind: "off", watchId: getVideoId(), enabled: false }));
+    side.addEventListener("change", () => saveSettings({ translationPlacement: side.value }));
+    for (const [input, key] of [[height, "translationOffset"], [size, "translationFontSize"]]) {
+      input.addEventListener("input", previewStyle);
+      input.addEventListener("change", () => saveSettings({ [key]: Number(input.value) }));
+    }
+
+    status.textContent = messages.off;
+    setSettings(defaults);
+    return { update, setSettings, getState, setFromPopup };
+  }
+
+  root.NetflixSubtitlePlayerTranslation = Object.freeze({ mount });
+})(globalThis);

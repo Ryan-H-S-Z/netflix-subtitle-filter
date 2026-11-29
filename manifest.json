@@ -1,14 +1,17 @@
 {
   "manifest_version": 3,
   "name": "Netflix Subtitle Filter",
-  "version": "1.2.3",
-  "description": "Filter Netflix browsing cards by subtitle-language rules and import local subtitles on playback pages.",
+  "version": "1.4.0",
+  "description": "Filter Netflix by subtitle language, import subtitles and show a second official or AI-translated full subtitle track.",
   "minimum_chrome_version": "114",
   "permissions": [
     "storage"
   ],
   "host_permissions": [
     "https://www.netflix.com/*"
+  ],
+  "optional_host_permissions": [
+    "https://api.openai.com/*"
   ],
   "action": {
     "default_title": "Netflix Subtitle Filter",
@@ -59,7 +62,8 @@
       ],
       "js": [
         "src/video-identity-main.js",
-        "src/netflix-metadata-bridge.js"
+        "src/netflix-metadata-bridge.js",
+        "src/netflix-subtitle-assets-main.js"
       ],
       "run_at": "document_start",
       "world": "MAIN"
@@ -84,6 +88,8 @@
     },
     {
       "matches": [
+        "https://www.netflix.com/",
+        "https://www.netflix.com/?*",
         "https://www.netflix.com/browse*",
         "https://www.netflix.com/latest*",
         "https://www.netflix.com/search*",
@@ -94,6 +100,12 @@
         "src/config.js",
         "src/subtitle-parser.js",
         "src/player-toolbar.js",
+        "src/player-captions.js",
+        "src/secondary-subtitle-menu.js",
+        "src/subtitle-images.js",
+        "src/netflix-subtitle-assets.js",
+        "src/subtitle-pretranslation.js",
+        "src/player-translation.js",
         "src/content.js"
       ],
       "css": [

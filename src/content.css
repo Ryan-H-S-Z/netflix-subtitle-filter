@@ -6,3 +6,69 @@
   position: fixed !important;
   z-index: 2147483647 !important;
 }
+
+video::cue(.nch-online-translation) {
+  font-size: var(--nch-online-translation-size, 30px);
+}
+
+[data-uia="selector-audio-subtitle"] > [data-nch-secondary-menu] {
+  box-sizing: border-box;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: min(12em, 26vw);
+  max-width: min(22em, 34vw);
+  max-height: min(52vh, 28em);
+  font: inherit;
+  font-size: clamp(14px, 1.1vw, 22px);
+  color: inherit;
+}
+
+[data-nch-secondary-menu] > h3 {
+  font: inherit;
+  font-weight: 700;
+  margin: .6em .8em;
+}
+
+[data-nch-secondary-menu] > [role="listbox"] {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+[data-nch-secondary-menu] button {
+  appearance: none;
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: .45em .8em .45em 2.1em;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: start;
+  font: inherit;
+  line-height: 1.25;
+}
+
+[data-nch-secondary-menu] button:hover,
+[data-nch-secondary-menu] button:focus-visible {
+  background: rgba(255, 255, 255, .15);
+}
+
+[data-nch-secondary-menu] button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+[data-nch-secondary-menu] button[aria-selected="true"]::before {
+  content: "✓";
+  position: absolute;
+  inset-inline-start: .65em;
+}
+
+[data-nch-secondary-menu] > [role="status"]:not(:empty) {
+  font-size: .82em;
+  line-height: 1.3;
+  margin: .5em .8em;
+}

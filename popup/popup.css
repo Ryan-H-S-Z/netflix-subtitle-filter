@@ -439,6 +439,48 @@ button.secondary { background: #393939; width: 100%; }
 
 .player-card summary::-webkit-details-marker { display: none; }
 .player-card summary::after { color: #aaa; content: "＋"; float: right; }
-.player-card[open] summary::after { content: "−"; }
+.player-card[open] > summary::after,
+.player-card details[open] > summary::after { content: "−"; }
 .player-card summary small { color: #888; font-size: 9.5px; font-weight: 600; margin-left: 5px; }
 .player-body { border-top: 1px solid rgba(255, 255, 255, .08); padding: 12px 14px 14px; }
+
+#translation-key-settings summary { padding: 4px 0; }
+.translation-key-row { align-items: center; display: flex; gap: 8px; }
+#translation-key-form .translation-key-row { margin: 5px 0 7px; }
+#translation-key {
+  background: #181818;
+  border: 1px solid rgba(255, 255, 255, .24);
+  border-radius: 8px;
+  color: #fff;
+  flex: 1;
+  min-width: 0;
+  padding: 8px;
+}
+.translation-key-row button { flex: none; margin: 0; width: auto; }
+#translation-key-status { color: #ccc; flex: 1; font-size: 11px; }
+
+.translation-options {
+  align-items: center;
+  display: grid;
+  font-size: 11px;
+  gap: 7px 10px;
+  grid-template-columns: auto minmax(0, 1fr);
+  margin-bottom: 10px;
+}
+.translation-options select {
+  background: #181818;
+  border: 1px solid rgba(255, 255, 255, .2);
+  border-radius: 7px;
+  color: #fff;
+  min-width: 0;
+  padding: 6px;
+}
+.subtitle-actions { display: flex; gap: 6px; }
+.subtitle-actions .secondary { width: auto; }
+.translation-options [hidden], .subtitle-actions [hidden] { display: none; }
+#translation-run-status {
+  border-bottom: 1px solid rgba(255, 255, 255, .1);
+  color: #ddd;
+  margin: 6px 0 10px;
+  padding-bottom: 8px;
+}

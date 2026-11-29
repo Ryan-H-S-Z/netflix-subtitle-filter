@@ -1,0 +1,68 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>TTML subtitle parser check</title>
+<output id="result">Pending</output>
+<script src="../src/subtitle-parser.js"></script>
+<script src="../src/netflix-subtitle-assets.js"></script>
+<script>
+  const xml = `<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttp="http://www.w3.org/ns/ttml#parameter" xml:lang="th" ttp:tickRate="10000000">
+    <body begin="1s"><div><p begin="30000000t" end="50000000t">สวัสดี<br/><span>ทุกคน</span></p>
+    <p begin="00:00:00.200" dur="500ms">one &amp; two</p></div></body></tt>`;
+  const result = NetflixSubtitleAssets.parseFile("\uFEFF" + xml);
+  const expected = [{ start: 1.2, end: 1.7, text: "one & two" }, { start: 4, end: 6, text: "สวัสดี\nทุกคน" }];
+  document.querySelector("output").value = result?.language === "th" && JSON.stringify(result.cues) === JSON.stringify(expected)
+    && NetflixSubtitleAssets.parseFile("<tt><broken></tt>") === null ? "Passed" : "Failed";
+</script>
+<script>
+  // The HTTP fixture can replay an opaque Netflix XHR using the browser's
+  // real XML parser, MessageEvents, text decoder and subtitle asset bridge.
+  const parserPassed = document.querySelector("output").value === "Passed";
+  if (location.protocol === "http:") {
+    const id = "83094092";
+    const english = { bcp47: "en", trackId: "A:0:0;0;en;0;0;0;0;", isImageBased: false };
+    const thai = { bcp47: "th", trackId: "th-dialogue", displayName: "泰語", isImageBased: false };
+    const player = { getMovieId: () => id, getTimedTextTrack: () => english,
+      getTimedTextTrackList: () => [{ ...thai, trackId: "th-off", displayName: "關閉", isNoneTrack: false }, thai, english] };
+    window.netflix = { appContext: { state: { playerApp: { getAPI: () => ({ videoPlayer: {
+      getAllPlayerSessionIds: () => ["watch"], getVideoPlayerBySessionId: () => player
+    } }) } } } };
+    class CaptionXhr extends EventTarget {
+      send() {}
+      getResponseHeader(key) {
+        return new Headers({ "content-type": "text/xml", "content-length": this.response.byteLength }).get(key);
+      }
+    }
+    window.XMLHttpRequest = CaptionXhr;
+    document.querySelector("output").value = "Pending";
+  }
+</script>
+<script src="../src/netflix-subtitle-assets-main.js"></script>
+<script>
+  if (location.protocol === "http:") (async () => {
+    const output = document.querySelector("output");
+    try {
+      history.replaceState({}, "", "/watch/83094092");
+      const p = (begin, end, text) => '<p begin="' + begin + 't" end="' + end + 't">' + text + '</p>';
+      const paragraphs = Array.from({ length: 1045 }, (_, i) => {
+        const begin = i === 0 ? 395400000 : i === 1044 ? 53040000000 : (40 + 5 * i) * 10000000;
+        const end = i === 1044 ? 53057100000 : begin + 10000000;
+        return p(begin, end, "Fixture dialogue " + i);
+      }).join("");
+      const text = '\uFEFF<?xml version="1.0" encoding="utf-8"?><tt xmlns="http://www.w3.org/ns/ttml" ' +
+        'xmlns:ttp="http://www.w3.org/ns/ttml#parameter" xml:lang="en" ttp:timeBase="media" ttp:tickRate="10000000">' +
+        "<body><div>" + paragraphs + "</div></body></tt>";
+      const xhr = new XMLHttpRequest();
+      Object.assign(xhr, { status: 200, responseType: "arraybuffer", response: new TextEncoder().encode(text).buffer,
+        responseURL: "https://example.oca.nflxvideo.net/?opaque=fixture" });
+      let events = 0;
+      window.addEventListener("nch-subtitle-asset-ready", () => { events++; });
+      xhr.send();
+      xhr.dispatchEvent(new Event("loadend"));
+      const video = { isConnected: true, ownerDocument: document, currentTime: 0, currentSrc: "blob:fixture",
+        closest: () => null, querySelectorAll: () => [] };
+      const file = await NetflixSubtitleAssets.load(video, { watchId: "83094092", source: "en" });
+      output.value = parserPassed && events === 1 && file?.language === "en" && file.cues.length === 1045
+        && file.cues[0].start === 39.54 && file.cues.at(-1).end === 5305.71 ? "Passed" : "Failed";
+    } catch (error) { output.value = "Failed " + error.message; }
+  })();
+</script>

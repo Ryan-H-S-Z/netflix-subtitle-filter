@@ -74,6 +74,11 @@
         text-shadow: 0 2px 5px #000, 0 0 2px #000;
         white-space: pre-line;
       }
+      .translation-layer { bottom: auto; right: auto; }
+      .translation-layer .subtitle-text { font-size: var(--translation-size, 30px); max-width: 100%; }
+      .translation-controls { border-bottom: 1px solid rgba(255,255,255,.14); margin-bottom: 14px; padding-bottom: 12px; }
+      .translation-controls input[type="range"] { accent-color: #e50914; min-width: 0; width: 115px; }
+      .translation-controls .translation-status { color: #d9d9d9; margin: 8px 0 0; }
 
       .toolbar {
         bottom: 18px;
@@ -236,7 +241,7 @@
 
     <div class="toolbar" id="toolbar" hidden>
       <button class="pill primary" id="primary-action" type="button"></button>
-      <button class="pill icon" id="panel-toggle" type="button" aria-label="本地字幕设置和导入" aria-expanded="false">
+      <button class="pill icon" id="panel-toggle" type="button" aria-label="字幕设置与在线翻译" aria-expanded="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm0 2v10h16V7H4Zm2 3h5v2H6v-2Zm0 4h8v2H6v-2Zm10-4h2v2h-2v-2Z"/></svg>
       </button>
 
@@ -332,6 +337,9 @@
     },
     setTimer: window.setTimeout.bind(window),
     clearTimer: window.clearTimeout.bind(window)
+  });
+  const playerTranslation = globalThis.NetflixSubtitlePlayerTranslation.mount({
+    shadow, getVideoId, saveSettings
   });
 
   function isWatchPage() {
@@ -512,6 +520,7 @@
   }
 
   function updateStyleControls() {
+    playerTranslation.setSettings(state.settings);
     const fontSize = Number(state.settings.subtitleFontSize);
     const bottom = Number(state.settings.subtitleBottom);
     host.style.setProperty("--nch-subtitle-size", `${fontSize}px`);
@@ -577,7 +586,7 @@
     elements.watchControls.hidden = !watching;
 
     if (watching) {
-      elements.primaryAction.textContent = state.cues.length ? "本地字幕已加载" : "导入本地字幕";
+      elements.primaryAction.textContent = state.cues.length ? "本地字幕已加载" : "字幕与翻译";
     } else {
       elements.subtitleLayer.hidden = true;
     }
@@ -643,7 +652,10 @@
   }
 
   function renderSubtitles() {
-    if (!isWatchPage() || !state.cues.length || state.loadedVideoId !== getVideoId()) {
+    const watchId = getVideoId();
+    const hasLocalSubtitles = Boolean(watchId && state.cues.length && state.loadedVideoId === watchId);
+    if (!watchId) {
+      playerTranslation.update(null, watchId);
       if (!elements.subtitleLayer.hidden) {
         elements.subtitleLayer.hidden = true;
       }
@@ -653,7 +665,7 @@
     const now = performance.now();
     if (!state.videoElement || !state.videoElement.isConnected || now - state.lastVideoScanAt > 1200) {
       const nextVideo = chooseLargestVideo();
-      if (nextVideo && nextVideo !== state.videoElement) {
+      if (nextVideo !== state.videoElement) {
         state.videoElement = nextVideo;
         if (state.nativeTrackVideo && state.nativeTrackVideo !== nextVideo) {
           destroyNativeTrack();
@@ -663,6 +675,11 @@
     }
 
     const video = state.videoElement;
+    playerTranslation.update(video, watchId);
+    if (!hasLocalSubtitles) {
+      elements.subtitleLayer.hidden = true;
+      return;
+    }
     if (!video || !Number.isFinite(video.currentTime)) {
       elements.subtitleLayer.hidden = true;
       return;
@@ -976,7 +993,15 @@
     }
   });
 
-  chrome.runtime.onMessage.addListener((message) => {
+  chrome.runtime.onMessage.addListener((message, sender, respond) => {
+    if (message?.type === "NCH_GET_TRANSLATION_STATE" || message?.type === "NCH_SET_TRANSLATION") {
+      if (sender?.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL("popup/popup.html")) return;
+      settingsReady.then(() => {
+        if (!isWatchPage()) return { ok: false, error: "not_watch" };
+        return message.type === "NCH_SET_TRANSLATION" ? playerTranslation.setFromPopup(message) : playerTranslation.getState();
+      }).then(respond, () => respond({ ok: false, error: "preferences" }));
+      return true;
+    }
     if (
       message?.type === "NCH_OPEN_PLAYER_PANEL"
       && isWatchPage()
@@ -1007,7 +1032,7 @@
   updateFileStatus();
   updateOffsetLabel();
 
-  chrome.storage.sync.get(config.DEFAULT_SETTINGS).then((savedSettings) => {
+  const settingsReady = chrome.storage.sync.get(config.DEFAULT_SETTINGS).then((savedSettings) => {
     Object.assign(state.settings, savedSettings);
     updateStyleControls();
     updateMode();

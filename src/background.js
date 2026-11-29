@@ -1,6 +1,6 @@
 "use strict";
 
-importScripts("config.js", "netflix-catalog.js", "latest-catalog.js");
+importScripts("config.js", "netflix-catalog.js", "latest-catalog.js", "translation-api.js");
 
 const config = globalThis.NetflixSubtitleConfig;
 const catalog = globalThis.NetflixSubtitleCatalog;
@@ -536,7 +536,15 @@ chrome.runtime.onInstalled.addListener(() => {
   ignoreTaskFailure(enqueue(cleanupLegacyWeeklySettings));
 });
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "NCH_TRANSLATE_CUES") {
+    globalThis.NetflixSubtitleTranslationApi.translateCues(message, sender).then(
+      sendResponse,
+      () => sendResponse({ ok: false, error: "api" })
+    );
+    return true;
+  }
+
   let task;
   if (message?.type === "NCH_WRITE_CATALOG_CACHE_RECORD") {
     task = () => writeCatalogCacheRecord(
