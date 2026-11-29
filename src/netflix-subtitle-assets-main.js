@@ -601,7 +601,10 @@
       try {
         if (active()) xhr.addEventListener("loadend", event => {
           try {
-            if (!active() || !completeResponse(xhr.status, xhr.getResponseHeader("Content-Range"))) return;
+            if (!active() || (xhr.status !== 200 && xhr.status !== 206)) return;
+            // XHR logs a CORS warning when asked directly for an unexposed header.
+            const range = /^content-range:[ \t]*([^\r\n]*)/im.exec(xhr.getAllResponseHeaders())?.[1].trim();
+            if (!completeResponse(xhr.status, range)) return;
             const mime = xhr.getResponseHeader("Content-Type");
             const size = Math.max(event.loaded || 0, Number(xhr.getResponseHeader("Content-Length")) || 0);
             if (job.image) {

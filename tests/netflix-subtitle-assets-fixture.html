@@ -30,6 +30,9 @@
     } }) } } } };
     class CaptionXhr extends EventTarget {
       send() {}
+      getAllResponseHeaders() {
+        return "content-type: text/xml\r\ncontent-length: " + this.response.byteLength + "\r\n";
+      }
       getResponseHeader(key) {
         return new Headers({ "content-type": "text/xml", "content-length": this.response.byteLength }).get(key);
       }

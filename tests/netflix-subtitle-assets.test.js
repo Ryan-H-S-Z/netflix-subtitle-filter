@@ -60,17 +60,23 @@ function setup({ player = null, entries = [], text = cueText, content = webvtt, 
     requests.push({ url, options });
     return Promise.resolve(new Response(content, { headers: { "content-type": mime } }));
   }
+  const unsafeHeaderReads = [];
   function completeXhr({ url = opaqueUrl, type = "application/octet-stream", responseType = "arraybuffer",
-    body = webvtt, status = 200, range = "" } = {}) {
+    body = webvtt, status = 200, range = "", exposeRange = Boolean(range) } = {}) {
     const xhr = new Xhr();
     const bytes = new TextEncoder().encode(body);
+    const headers = new Headers({ "content-type": type, "content-length": String(bytes.length) });
+    if (exposeRange && range) headers.set("content-range", range);
     Object.assign(xhr, { responseURL: url, status, responseType, response: bytes.buffer, responseText: body,
-      getResponseHeader: key => new Headers({ "content-type": type, "content-length": bytes.length,
-        "content-range": range }).get(key) });
+      getAllResponseHeaders: () => Array.from(headers, ([key, value]) => key + ": " + value + "\r\n").join(""),
+      getResponseHeader(key) {
+        if (key.toLowerCase() === "content-range" && !exposeRange) unsafeHeaderReads.push(key);
+        return headers.get(key);
+      } });
     xhr.send();
     xhr.dispatchEvent(new Event("loadend"));
   }
-  return { win, video, tracks, fetch, requests, completeXhr, events, originalSend };
+  return { win, video, tracks, fetch, requests, completeXhr, events, originalSend, unsafeHeaderReads };
 }
 
 test("a selected HTML track reads all WebVTT cues and preserves sorted SRT timing", async t => {
@@ -225,6 +231,23 @@ test("an explicitly requested opaque XHR survives a full ResourceTiming buffer a
   assert.deepEqual(f.requests, []);
   f.win.location.pathname = "/watch/98765432";
   assert.equal(await assets.load(f.video, { watchId: "98765432", source: "en" }), null);
+});
+
+test("cross-origin subtitle XHRs accept complete 200 and exposed whole-file 206 responses without probing hidden headers", async () => {
+  for (const status of [200, 206]) {
+    const bytes = Buffer.byteLength(webvtt);
+    const f = switchingFixture((state, track) => {
+      if (track !== state.en) return;
+      const partial = webvtt.replace(cueText, "Partial subtitle");
+      state.completeXhr({ body: partial, status: 206, range: "bytes 0-20/999" });
+      state.completeXhr({ body: partial, status: 206, range: "bytes 0-20/999", exposeRange: false });
+      state.completeXhr({ status, range: status === 206 ? `bytes 0-${bytes - 1}/${bytes}` : "" });
+    });
+    const file = await assets.loadSecondary(f.video, { watchId: movieId, language: "en", trackId: "en" });
+    assert.deepEqual(file?.cues, [{ start: 1, end: 5, text: cueText }]);
+    assert.deepEqual(f.events, ["nch-subtitle-asset-ready"]);
+    assert.deepEqual(f.unsafeHeaderReads, []);
+  }
 });
 
 test("two conflicting captures for the same requested track cannot be chosen by language alone", async () => {
