@@ -20,6 +20,9 @@
     "zh-hans": Object.freeze({
       documentTitle: "Netflix Subtitle Filter",
       trackLookupHint: "查找缓存；未命中时确认后生成。",
+      serviceTokenMissing: "请在插件设置中填写服务访问令牌，然后重新加载字幕。",
+      serviceTokenInvalid: "服务访问令牌无效，请在设置中重新填写。",
+      serviceKeyMissing: "字幕服务器尚未配置 OpenAI Key，请联系管理员。",
       serviceToken: "服务访问令牌（本次会话，留空保存可清除）",
       serviceSaved: "服务凭证设置已更新。",
       subtitleLabels: "字幕标签",
@@ -218,6 +221,9 @@
     "zh-hant": Object.freeze({
       documentTitle: "Netflix Subtitle Filter",
       trackLookupHint: "查找快取；未命中時確認後產生。",
+      serviceTokenMissing: "請在擴充功能設定中填入服務存取權杖，再重新載入字幕。",
+      serviceTokenInvalid: "服務存取權杖無效，請在設定中重新填寫。",
+      serviceKeyMissing: "字幕伺服器尚未設定 OpenAI 金鑰，請聯絡管理員。",
       serviceToken: "服務存取權杖（本次工作階段，留空儲存可清除）",
       serviceSaved: "服務憑證設定已更新。",
       subtitleLabels: "字幕標籤",
@@ -416,6 +422,9 @@
     en: Object.freeze({
       documentTitle: "Netflix Subtitle Filter",
       trackLookupHint: "Check for cached subtitles. Confirm generation on a miss.",
+      serviceTokenMissing: "Enter the service access token in extension settings, then retry.",
+      serviceTokenInvalid: "The service rejected this access token. Update it in settings.",
+      serviceKeyMissing: "The subtitle server needs an OpenAI key. Contact its administrator.",
       serviceToken: "Service access token (session only; save empty to clear)",
       serviceSaved: "Service credential updated.",
       subtitleLabels: "Subtitle labels",

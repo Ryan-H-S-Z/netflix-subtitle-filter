@@ -48,11 +48,12 @@
         if (response.ok) return keep(await response.text());
         if (response.status !== 404) throw Error("network");
       } catch { if (!key) throw Error("network"); }
-      if (!key && !token) throw Error("no_key");
+      if (!key && !token) throw Error("service_token_missing");
       return {ok:false,missing:true,payer:key ? "personal" : "service"};
     }
     const payer = message.payer;
-    if (payer === "personal" ? !key : payer !== "service" || !token) throw Error("no_key");
+    if (payer === "personal" && !key) throw Error("no_key");
+    if (payer !== "personal" && (payer !== "service" || !token)) throw Error("service_token_missing");
     const jobKey = payer + "/" + name;
     if (!jobs.has(jobKey)) {
       const generate = async () => {
@@ -61,7 +62,7 @@
           method:"POST", headers:{Authorization:"Bearer " + token,"Content-Type":"application/json"},
           body:JSON.stringify(track),credentials:"omit",redirect:"error",signal:AbortSignal.timeout(900000)
         });
-        if (!response.ok) throw Error(({403:"auth",429:"busy",503:"no_key"})[response.status] || "api");
+        if (!response.ok) throw Error(({403:"service_token_invalid",429:"busy",503:"service_key_missing"})[response.status] || "api");
         return keep(await response.text());
       };
       jobs.set(jobKey,generate().finally(() => jobs.delete(jobKey)));
@@ -71,7 +72,7 @@
   root.NetflixTrackService = async (message,sender) => {
     const timer = setInterval(() => chrome.runtime.getPlatformInfo().catch(() => {}),20000);
     try { return await run(message,sender); }
-    catch (e) { return {ok:false,error:["auth","invalid","permission","rate_limit","no_key","busy","api"].includes(e.message) ? e.message : "network"}; }
+    catch (e) { return {ok:false,error:["auth","invalid","permission","rate_limit","no_key","service_token_missing","service_token_invalid","service_key_missing","busy","api"].includes(e.message) ? e.message : "network"}; }
     finally { clearInterval(timer); }
   };
 })(globalThis);
