@@ -8,8 +8,10 @@
 
   const MAX_PARALLEL_BATCHES = 2;
   const PLAYHEAD_BATCH_SECONDS = 60;
+  const MAX_ASSET_ATTEMPTS = 3;
+  const MAX_DIALOGUE_RETRIES = 2;
 
-  function createController({ loadFile, translate, translateTrack, now = Date.now }) {
+  function createController({ loadFile, translate, translateTrack, getDialogue, now = Date.now }) {
     let inFlight = 0;
     let job = null;
     let active = false;
@@ -68,18 +70,37 @@
       const element = Array.from(state.video.querySelectorAll?.("track[src]") || [])
         .find(node => state.track && node.track === state.track && node.readyState === 2);
       if (element && install(state, element.track.cues, element.srclang || state.language)) return;
-      // A later player asset can complete discovery after a silent opening.
-      // Never schedule an API request from buffered or currently displayed lines.
-      if (state.attempts && !state.assetReady) return;
-      if (state.attempts >= 3) return;
+      if (state.reason === "target_unverified_terminal") return;
+      const tryAsset = !state.attempts || (state.assetReady && state.attempts < MAX_ASSET_ATTEMPTS);
+      const needsDialogue = state.reason === "needs_dialogue" || state.reason === "target_unverified";
+      const tryDialogue = needsDialogue && state.dialogueRetries < MAX_DIALOGUE_RETRIES;
+      if (!tryAsset && !tryDialogue) return;
+      const dialogue = getDialogue?.(state.video)?.text || "";
+      if (!tryAsset) {
+        // A fresh primary cue signals a good time to borrow the target again.
+        // Only the loader sees the borrowed track's dialogue and verifies it.
+        if (!dialogue || dialogue === state.lastDialogue) {
+          state.nextAttempt = now() + 250;
+          return;
+        }
+        state.dialogueRetries++;
+      }
+      state.lastDialogue = dialogue; // Remember the primary line before loadFile can temporarily switch tracks.
       state.assetReady = false;
+      const previousReason = state.reason;
+      state.reason = "";
       state.attempts++;
       const request = new AbortController();
       state.request = request;
       Promise.resolve().then(() => loadFile(state.video, {
         track: state.track, source: state.source, language: state.requestedLanguage,
         trackId: state.trackId, allowImages: state.kind === "official", watchId: state.watchId, signal: request.signal,
-        onDiagnostic: reason => { if (state === job && !request.signal.aborted) state.reason = reason; }
+        onDiagnostic: reason => {
+          if (state === job && !request.signal.aborted) {
+            // An empty inventory on this attempt does not invalidate a previously observed candidate.
+            state.reason = needsDialogue && reason === "no_link" ? previousReason : reason;
+          }
+        }
       })).then(file => {
         if (state === job && !request.signal.aborted && file && install(state, file.cues, file.language, file.imageTrack)) {
           schedule(state);
@@ -249,12 +270,14 @@
       if (!job) {
         job = { video, watchId, kind, source, target, trackId, title, requestedLanguage, track: selection.track,
           language: requestedLanguage, request: null, attempts: 0, nextAttempt: 0, assetReady: false,
-          rows: [], done: 0, queue: null, recheckSource: false, reason: "", error: "" };
+          dialogueRetries: 0, lastDialogue: "", rows: [], done: 0, queue: null, recheckSource: false, reason: "", error: "" };
       }
       if (!active) {
         job.error = "";
+        job.reason = "";
         job.attempts = 0;
         job.nextAttempt = 0;
+        job.dialogueRetries = 0;
         if (kind === "ai" && source === "current" && job.rows.length) job.recheckSource = true;
         if (job.queue) {
           job.queue.availableAt = 0;
@@ -274,7 +297,11 @@
       else if (job.attempts && !job.request) status = "bulk_unavailable";
       const rows = total && !video.seeking && Number.isFinite(video.currentTime) ? activeRows(job.rows, video.currentTime) : [];
       const text = job.imageTrack ? "" : rows.map(row => official ? row.text : row.translation).filter(Boolean).join("\n");
-      return { status, text, images: job.imageTrack ? rows : [], imageTrack: job.imageTrack, reason: status === "bulk_unavailable" ? job.reason : "",
+      let reason = status === "bulk_unavailable" ? job.reason : "";
+      if (reason === "needs_dialogue" && job.dialogueRetries >= MAX_DIALOGUE_RETRIES) reason = "dialogue_unconfirmed";
+      if (reason === "target_unverified" && job.dialogueRetries < MAX_DIALOGUE_RETRIES) reason = "waiting_target_dialogue";
+      if (reason === "target_unverified_terminal") reason = "target_unverified";
+      return { status, text, images: job.imageTrack ? rows : [], imageTrack: job.imageTrack, reason,
         language: job.language, done: official ? total : Math.min(total, job.done), total, inFlight: job.queue?.pending || 0 };
     }
 

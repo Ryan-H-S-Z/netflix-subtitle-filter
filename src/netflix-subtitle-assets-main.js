@@ -193,9 +193,7 @@
         || /[\[(](?:original|原始|原版|原文|ต้นฉบับ)[\])]/i.test(track.displayName || "")));
       const defaultLanguage = unique(tracks.filter(track => track.isDefault === true || track.isDefaultTrack === true));
       const language = languageOf(active) || languageOf(listed);
-      const variants = tracks.filter(entry => languageOf(entry).split("-")[0] === language.split("-")[0]);
-      const singleLanguageTrack = !!language && !!key && variants.length === 1 && selectedId(variants[0]) === key;
-      found = { session, player, allTracks, tracks, selected, language, originalLanguage, defaultLanguage, active, listed, singleLanguageTrack };
+      found = { session, player, allTracks, tracks, selected, language, originalLanguage, defaultLanguage, active, listed };
     }
     return found;
   }
@@ -326,8 +324,7 @@
       const chosen = secondary ? resolveTrack(state, secondary.language, secondary.trackId, secondary.allowImages === true).best
         : state.tracks.find(entry => selectedId(entry) === temporary.previousId);
       const language = languageOf(chosen);
-      const singleLanguageTrack = !!chosen && state.tracks.filter(entry => languageOf(entry).split("-")[0] === language.split("-")[0]).length === 1;
-      track = { ...state, active: chosen, listed: chosen, language, singleLanguageTrack };
+      track = { ...state, active: chosen, listed: chosen, language };
     }
     const languages = {
       language: track?.language || "", originalLanguage: track?.originalLanguage || "",
@@ -361,8 +358,7 @@
       if ((!secondary || languages.displayed) && timedResource(url, type)) add(url, "dialogue");
     }
     const captured = [...captures].reverse().map(([captureId, file]) => ({
-      captureId, evidence: "captured", uniqueTrack: (!!track?.singleLanguageTrack && file.owners.has(languages.trackId))
-        || file.requested.has(languages.trackId)
+      captureId, evidence: "captured", uniqueTrack: file.requested.has(languages.trackId)
     }));
     return { ...languages, candidates: [...candidates.values()].filter(x => x.evidence === "track")
       .concat(captured, [...candidates.values()].filter(x => x.evidence !== "track")) };
@@ -425,10 +421,10 @@
   }
 
   function retain(id, text, job) {
-    if (id !== activeTitle() || !text || text.length > maxFileBytes || !captionPrefix(text.slice(0, 2048))) return;
+    if (id !== activeTitle() || observation?.job !== job || Date.now() > job.releaseAt
+      || !text || text.length > maxFileBytes || !captionPrefix(text.slice(0, 2048))) return;
     const bytes = new TextEncoder().encode(text).byteLength;
     if (bytes > maxFileBytes) return;
-    const owner = currentTrackId(id);
     let file = [...captures.values()].find(entry => entry.text === text);
     if (!file) {
       const cost = Math.max(bytes, text.length * 2);
@@ -439,26 +435,13 @@
         total -= captures.get(oldest).cost;
         captures.delete(oldest);
       }
-      file = { text, owners: new Set(), requested: new Set(), cost };
+      file = { text, requested: new Set(), cost };
       captures.set(String(++nextCapture), file);
-    } else if (!job && owner && file.owners.has(owner)) {
+    } else if (file.requested.has(job.targetId)) {
       return;
     }
-    if (owner) file.owners.add(owner);
-    if (job?.watchId === id && Date.now() <= job.releaseAt && (!job.reload || job.restoreIssued)) file.requested.add(job.targetId);
+    file.requested.add(job.targetId);
     win.dispatchEvent(new Event("nch-subtitle-asset-ready"));
-    // Netflix may commit the selected track just after its XHR completes.
-    // Only observe the brief transition for this particular completed file.
-    const receivedAt = win.performance.now();
-    win.setTimeout(() => {
-      try {
-        if (win.performance.now() - receivedAt > 2000 || activeTitle() !== id || ![...captures.values()].includes(file)) return;
-        const next = currentTrackId(id);
-        if (!next || file.owners.has(next)) return;
-        file.owners.add(next);
-        win.dispatchEvent(new Event("nch-subtitle-asset-ready"));
-      } catch { /* The player may have been removed. */ }
-    }, 500);
   }
 
   async function captureXhr(id, xhr, type, size, job) {
@@ -572,6 +555,12 @@
     function active() {
       return observation === session && Date.now() <= job.releaseAt && activeTitle() === job.watchId;
     }
+    // Switching through Off can request a separate forced-narrative file.
+    // Associate a request with its selection when sent, even if it completes
+    // after the player switches back to the full dialogue track.
+    function requestingTarget() {
+      return active() && (job.reload ? job.restoreIssued : !job.releasing);
+    }
     function observe(owner, name, handler) {
       const original = owner?.[name];
       if (typeof original !== "function") return;
@@ -585,9 +574,10 @@
       } catch { /* Read-only page transports still support direct track links. */ }
     }
     observe(win, "fetch", (original, receiver, args) => {
+      const capture = requestingTarget();
       const result = Reflect.apply(original, receiver, args);
       try {
-        if (active()) result.then(async response => {
+        if (capture) result.then(async response => {
           if (!active() || !response.ok || !completeResponse(response.status, response.headers.get("content-range"))) return;
           const type = response.headers.get("content-type");
           rememberImage(job.watchId, response.url, type, Number(response.headers.get("content-length")), job);
@@ -599,7 +589,7 @@
     });
     observe(win.XMLHttpRequest?.prototype, "send", (send, xhr, args) => {
       try {
-        if (active()) xhr.addEventListener("loadend", event => {
+        if (requestingTarget()) xhr.addEventListener("loadend", event => {
           try {
             if (!active() || (xhr.status !== 200 && xhr.status !== 206)) return;
             // XHR logs a CORS warning when asked directly for an unexposed header.

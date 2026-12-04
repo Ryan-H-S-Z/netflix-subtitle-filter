@@ -30,7 +30,10 @@
     restore_failed: "Netflix 未能恢复原先的主字幕，可在播放器的字幕菜单重新选择。",
     image_source: "这条原字幕只有图片。请选择有完整文本的原字幕来翻译。",
     no_link: "尚未看到此轨的字幕文件。可刷新影片页，让扩展从播放器启动时开始识别。",
-    needs_dialogue: "发现了候选字幕文件，正在等待一句对白来核对轨道。",
+    needs_dialogue: "出现可核对的原字幕对白后，扩展会自动重试。",
+    dialogue_unconfirmed: "已尝试核对对白，仍无法确认所选字幕轨。可重新选择这条字幕再试。",
+    waiting_target_dialogue: "等待下一句主字幕对白，届时会自动再次读取所选轨道。",
+    target_unverified: "无法确认所选字幕文件。可在 Netflix 的「字幕」栏暂时选中该语言，出现对白后重试。",
     fetch_failed: "发现了字幕链接，但浏览器未能读取文件。可刷新影片页后重试。",
     invalid_file: "读取到了响应，但其中没有受支持的完整文本时间轴。",
     track_changed: "影片或原字幕已切换，正在重新确认字幕。",
@@ -360,7 +363,7 @@
       render();
     }
     const bulk = root.NetflixSubtitlePretranslation.createController({
-      loadFile: (video, options) => root.NetflixSubtitleAssets.loadSecondary(video, options), translate, translateTrack
+      loadFile: (video, options) => root.NetflixSubtitleAssets.loadSecondary(video, options), getDialogue: root.NetflixSubtitleAssets.dialogueEvidence, translate, translateTrack
     });
     window.addEventListener("nch-subtitle-asset-ready", bulk.noteAsset);
 

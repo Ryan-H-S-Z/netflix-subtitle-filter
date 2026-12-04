@@ -266,6 +266,122 @@ test("a newly captured file can wake up a title after an unavailable result", as
   assert.equal(ctrl.update(options).status, "bulk_ready");
 });
 
+test("visible dialogue wakes official subtitle verification even after asset retries ran out during silence", async () => {
+  let clock = 100, dialogue = "", reads = 0, translations = 0;
+  const ctrl = createController({ now: () => clock,
+    getDialogue: () => dialogue && { text: dialogue },
+    loadFile: async (_video, { onDiagnostic }) => {
+      reads++;
+      if (dialogue) return { language: "en", cues: cues(3) };
+      onDiagnostic("needs_dialogue");
+      return null;
+    },
+    translate: () => { translations++; }
+  });
+  const options = { video: { currentTime: 0.2 }, watchId: "1", enabled: true, kind: "official", source: "current", target: "en" };
+  ctrl.update(options); await flush();
+  for (let i = 0; i < 4; i++) {
+    clock += 1000; ctrl.noteAsset(); ctrl.update(options); await flush();
+  }
+  assert.equal(reads, 3);
+  dialogue = "This is the first visible dialogue.";
+  clock += 1000; ctrl.update(options); await flush();
+  assert.equal(ctrl.update(options).text, "Line 0");
+  assert.equal(reads, 4);
+  assert.equal(translations, 0);
+});
+
+test("dialogue retries need fresh evidence, stop after two attempts and ignore unrelated diagnoses", async () => {
+  let clock = 100, dialogue = "One line", reason = "needs_dialogue", reads = 0;
+  const ctrl = createController({ now: () => clock, getDialogue: () => ({ text: dialogue }),
+    loadFile: async (_video, { onDiagnostic }) => { reads++; onDiagnostic(reason); return null; },
+    translate: () => assert.fail("unverified captions cannot be sent for translation")
+  });
+  const options = { video: { currentTime: 0 }, watchId: "1", enabled: true, source: "current", target: "th" };
+  async function tick() { clock += 1000; ctrl.update(options); await flush(); return ctrl.update(options); }
+  await tick(); await tick(); await tick();
+  assert.equal(reads, 1);
+  dialogue = "Second line";
+  assert.equal((await tick()).reason, "needs_dialogue");
+  dialogue = "Third line";
+  assert.equal((await tick()).reason, "dialogue_unconfirmed");
+  dialogue = "Another line"; await tick();
+  assert.equal(reads, 3);
+  reason = "identity_mismatch";
+  options.watchId = "2"; await tick();
+  dialogue = "Different again"; await tick();
+  assert.equal(reads, 4);
+});
+
+test("after a silent opening a Japanese primary cue triggers a fresh read of the Chinese official track", async () => {
+  let clock = 100, dialogue = null, reads = 0;
+  const video = { currentTime: 0, paused: false };
+  const options = { video, watchId: "1", enabled: true, kind: "official", source: "current", target: "zh-Hans", trackId: "chinese" };
+  const ctrl = createController({ now: () => clock, getDialogue: () => dialogue,
+    loadFile: async (_video, request) => {
+      reads++;
+      assert.equal(request.language, "zh-Hans");
+      assert.equal(request.trackId, "chinese");
+      assert.equal(request.referenceDialogue, undefined, "primary dialogue is never supplied for target-track validation");
+      if (!dialogue) { request.onDiagnostic("target_unverified"); return null; }
+      return { language: "zh-Hans", cues: [{ start: 30, end: 34, text: "我现在就过去。" }] };
+    },
+    translate: () => assert.fail("an official track is never billed")
+  });
+  ctrl.update(options); await flush();
+  clock += 2000;
+  assert.equal(ctrl.update(options).reason, "waiting_target_dialogue");
+  assert.equal(reads, 1);
+  video.currentTime = 31;
+  dialogue = { language: "ja", text: "いまから行きます。" };
+  clock += 500; ctrl.update(options); await flush();
+  assert.equal(reads, 2);
+  assert.equal(ctrl.update(options).text, "我现在就过去。");
+});
+
+test("a second track that still cannot be verified after new primary lines switches to manual retry", async () => {
+  let clock = 100, dialogue = "最初の日本語のセリフ", reads = 0;
+  const options = { video: { currentTime: 0, paused: false }, watchId: "1", enabled: true, kind: "official",
+    source: "current", target: "zh-Hans", trackId: "chinese" };
+  const ctrl = createController({ now: () => clock, getDialogue: () => ({ text: dialogue, language: "ja" }),
+    loadFile: async (_video, { onDiagnostic }) => {
+      reads++;
+      onDiagnostic(reads === 2 ? "no_link" : "target_unverified");
+      return null;
+    },
+    translate: () => assert.fail("an official track is never billed")
+  });
+  async function tick() { clock += 1000; ctrl.update(options); await flush(); return ctrl.update(options); }
+  await tick(); await tick();
+  assert.equal(reads, 1, "the primary cue visible before borrowing does not trigger another read");
+  dialogue = "二番目の日本語のセリフ";
+  assert.equal((await tick()).reason, "waiting_target_dialogue");
+  dialogue = "三番目の日本語のセリフ";
+  assert.equal((await tick()).reason, "target_unverified");
+  dialogue = "四番目の日本語のセリフ"; await tick();
+  assert.equal(reads, 3);
+  ctrl.update({ ...options, enabled: false });
+  assert.equal((await tick()).reason, "waiting_target_dialogue");
+  assert.equal(reads, 4);
+});
+
+test("a disabled or image-based primary shows the manual prompt without waiting for text", async () => {
+  let clock = 100, reads = 0;
+  const options = { video: { currentTime: 0, paused: false }, watchId: "1", enabled: true, kind: "official",
+    source: "current", target: "zh-Hans", trackId: "chinese" };
+  const ctrl = createController({ now: () => clock, getDialogue: () => null,
+    loadFile: async (_video, { onDiagnostic }) => { reads++; onDiagnostic("target_unverified_terminal"); return null; },
+    translate: () => assert.fail("an official track is never billed")
+  });
+  ctrl.update(options); await flush();
+  clock += 3000; options.video.currentTime = 3; ctrl.noteAsset();
+  assert.equal(ctrl.update(options).reason, "target_unverified");
+  await flush();
+  assert.equal(reads, 1);
+  ctrl.update({ ...options, enabled: false }); ctrl.update(options); await flush();
+  assert.equal(reads, 2);
+});
+
 test("official second subtitles follow seeks without sending text to a translator", async () => {
   const run = setup(cues(7));
   run.update({ kind: "official", target: "en" }); await flush();

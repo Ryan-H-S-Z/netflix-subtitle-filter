@@ -174,6 +174,12 @@ test("opening the popup only reads state; starting applies the chosen preference
   await popup.poll();
   assert.match(el("translation-run-status").textContent, /source subtitle appears/);
   assert.equal(el("translation-action").disabled, false, "a failed job can be retried");
+  browser.state = { ...browser.state, reason: "waiting_target_dialogue" };
+  await popup.poll();
+  assert.match(el("translation-run-status").textContent, /when the next primary subtitle appears/);
+  browser.state = { ...browser.state, reason: "target_unverified" };
+  await popup.poll();
+  assert.match(el("translation-run-status").textContent, /select its language under Netflix Subtitles/);
   assert.equal(popup.requests.length, 0, "opening, starting and polling did not request permissions or send a secret");
 });
 

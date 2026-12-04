@@ -424,7 +424,9 @@
     api: "translationFailed", invalid: "translationFailed"
   };
   const subtitleReadErrors = {
-    no_link: "translationNoFile", needs_dialogue: "translationNeedDialogue", fetch_failed: "translationFileFetch",
+    no_link: "translationNoFile", needs_dialogue: "translationNeedDialogue", dialogue_unconfirmed: "translationFileMismatch",
+    waiting_target_dialogue: "translationWaitingForTargetDialogue", target_unverified: "translationTargetUnverified",
+    fetch_failed: "translationFileFetch",
     invalid_file: "translationFileInvalid", image_source: "translationImageSource",
     track_changed: "translationTrackChanged", restore_failed: "translationRestoreFailed", identity_mismatch: "translationFileMismatch"
   };

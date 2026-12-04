@@ -62,7 +62,7 @@ function setup({ player = null, entries = [], text = cueText, content = webvtt, 
   }
   const unsafeHeaderReads = [];
   function completeXhr({ url = opaqueUrl, type = "application/octet-stream", responseType = "arraybuffer",
-    body = webvtt, status = 200, range = "", exposeRange = Boolean(range) } = {}) {
+    body = webvtt, status = 200, range = "", exposeRange = Boolean(range), deferCompletion = false } = {}) {
     const xhr = new Xhr();
     const bytes = new TextEncoder().encode(body);
     const headers = new Headers({ "content-type": type, "content-length": String(bytes.length) });
@@ -74,9 +74,11 @@ function setup({ player = null, entries = [], text = cueText, content = webvtt, 
         return headers.get(key);
       } });
     xhr.send();
-    xhr.dispatchEvent(new Event("loadend"));
+    const finish = () => xhr.dispatchEvent(new Event("loadend"));
+    if (deferCompletion) return finish;
+    finish();
   }
-  return { win, video, tracks, fetch, requests, completeXhr, events, originalSend, unsafeHeaderReads };
+  return { win, video, line, tracks, fetch, requests, completeXhr, events, originalSend, unsafeHeaderReads };
 }
 
 test("a selected HTML track reads all WebVTT cues and preserves sorted SRT timing", async t => {
@@ -125,6 +127,24 @@ test("a timed-text performance URL requires matching dialogue, time and language
   fixture.video.closest = () => ({ querySelectorAll: () => [] });
   assert.equal(await assets.load(fixture.video, options), null);
   assert.ok(fixture.requests.every(r => r.url === subtitleUrl));
+});
+
+test("a sign shared by two distinct timing files needs another line, while complete CDN mirrors agree", async t => {
+  const shortUrl = subtitleUrl + "-forced";
+  const fullUrl = subtitleUrl + "-full";
+  const mirrorUrl = subtitleUrl + "-mirror";
+  const full = webvtt + "\n00:00:06.000 --> 00:00:09.000\nThey have woken up.\n";
+  // Timing candidates are visited newest first, so the short file is checked first.
+  const entries = [mirrorUrl, fullUrl, shortUrl].map(name => ({ name, startTime: 100, contentType: "text/vtt" }));
+  const f = setup({ entries });
+  t.mock.method(globalThis, "fetch", async url => new Response(url === shortUrl ? webvtt : full));
+  let reason;
+  const options = { watchId: movieId, source: "en", onDiagnostic: value => { reason = value; } };
+  assert.equal(await assets.load(f.video, options), null);
+  assert.equal(reason, "needs_dialogue");
+  f.line.innerText = "They have woken up.";
+  f.video.currentTime = 7;
+  assert.deepEqual((await assets.load(f.video, options))?.cues.map(cue => cue.text), [cueText, f.line.innerText]);
 });
 
 test("starting playback and listing subtitle languages leave Netflix transports and response bodies untouched", async () => {
@@ -373,6 +393,81 @@ test("a captured inactive Thai file is reused without disturbing an English prim
   assert.deepEqual(f.calls, []);
 });
 
+test("an official timing candidate is read once and checked again after Netflix paints the borrowed language", async t => {
+  const entries = [];
+  const chinese = "这是一句完整的中文对白";
+  const content = webvtt.replace("Language: en", "Language: zh-Hans").replace(cueText, chinese);
+  const f = switchingFixture((state, track) => {
+    if (track === state.th) entries.push({ name: subtitleUrl, startTime: 100, contentType: "text/vtt" });
+  }, { entries, content, text: "まだ日本語の字幕です" });
+  Object.assign(f.th, { trackId: "zh-hans-primary", bcp47: "zh-Hans" });
+  Object.assign(f.sdh, { trackId: "ja-cc", bcp47: "ja" });
+  f.active = f.sdh;
+  t.mock.method(globalThis, "fetch", (url, options) => {
+    const response = f.fetch(url, options);
+    f.line.innerText = chinese;
+    return response;
+  });
+  const result = await assets.loadSecondary(f.video, { watchId: movieId, language: "zh-hans", trackId: f.th.trackId, allowImages: true });
+  assert.deepEqual(result?.cues.map(cue => cue.text), [chinese]);
+  assert.deepEqual(f.requests.map(request => request.url), [subtitleUrl]);
+  assert.equal(f.active, f.sdh);
+  assert.deepEqual(f.calls, [f.th.trackId, f.sdh.trackId]);
+});
+
+test("a primary dialogue sample is refreshed while verifying a previously read matching-language candidate", async t => {
+  const entries = [{ name: subtitleUrl, startTime: 100, contentType: "text/vtt" }];
+  const f = switchingFixture(null, { entries, text: "Previously displayed subtitle line." });
+  f.active = f.en;
+  t.mock.method(globalThis, "fetch", (url, options) => {
+    f.line.innerText = cueText;
+    return f.fetch(url, options);
+  });
+  const result = await assets.loadSecondary(f.video, { watchId: movieId, language: "en", trackId: f.en.trackId, allowImages: true });
+  assert.equal(result?.cues[0].text, cueText);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.active, f.en);
+});
+
+test("a quiet borrowed track retains its diagnostic after unrelated languages and an empty timing buffer", async t => {
+  const entries = [];
+  const japanese = subtitleUrl + "-ja";
+  const f = switchingFixture((state, track) => {
+    if (track === state.th) {
+      entries.push(...[japanese, subtitleUrl].map(name => ({ name, startTime: 100, contentType: "text/vtt" })));
+    }
+  }, { entries, text: "" });
+  f.active = f.en;
+  Object.assign(f.th, { trackId: "zh-hans-primary", bcp47: "zh-Hans" });
+  t.mock.method(globalThis, "fetch", async url => {
+    entries.length = 0;
+    return new Response(webvtt.replace("Language: en", "Language: " + (url === japanese ? "ja" : "zh-Hans")));
+  });
+  let diagnostic;
+  const result = await assets.loadSecondary(f.video, { watchId: movieId, language: "zh-hans", trackId: f.th.trackId,
+    allowImages: true, onDiagnostic: code => { diagnostic = code; } });
+  assert.equal(result, null);
+  assert.equal(diagnostic, "target_unverified");
+  assert.equal(f.active, f.en);
+});
+
+test("an Off or bitmap primary does not promise verification on future text dialogue", async () => {
+  await Promise.all(["off", "bitmap"].map(async mode => {
+    const f = switchingFixture((state, track) => {
+      if (track === state.en) state.completeXhr({ body: webvtt.replace("Language: en\n", "") });
+    }, { text: "" });
+    f.th.isImageBased = true;
+    const primary = mode === "off" ? f.off : f.th;
+    f.active = primary;
+    let diagnostic;
+    const result = await assets.loadSecondary(f.video, { watchId: movieId, language: "en", trackId: f.en.trackId,
+      allowImages: true, onDiagnostic: code => { diagnostic = code; } });
+    assert.equal(result, null);
+    assert.equal(diagnostic, "target_unverified_terminal");
+    assert.equal(f.active, primary);
+  }));
+});
+
 test("a temporary switch captures an exact SDH variant and restores the actual Off descriptor", async () => {
   const f = switchingFixture((state, track) => { if (track === state.sdh) state.completeXhr(); });
   const file = await assets.loadSecondary(f.video, { watchId: movieId, source: "en", trackId: "en-sdh" });
@@ -382,12 +477,50 @@ test("a temporary switch captures an exact SDH variant and restores the actual O
 });
 
 test("an uncaptured current source reloads through Off and returns to the original track", async () => {
-  const f = switchingFixture((state, track) => { if (track === state.th) state.completeXhr({ body: webvtt.replace("Language: en", "Language: th") }); });
+  const f = switchingFixture((state, track) => {
+    if (track === state.th) state.completeXhr({ body: webvtt.replace("Language: en", "Language: th") });
+  }, { text: cueText });
   f.active = f.th;
   const file = await assets.loadSecondary(f.video, { watchId: movieId, source: "current" });
   assert.equal(file.language, "th");
   assert.equal(f.active, f.th);
   assert.deepEqual(f.calls, ["off", "th"]);
+});
+
+test("a delayed same-language forced file requested by Off cannot be attributed to the restored dialogue track", async () => {
+  const expected = webvtt.replace("Language: en", "Language: th");
+  let finishOff;
+  const f = switchingFixture((state, track) => {
+    if (track === state.off) {
+      finishOff = state.completeXhr({ body: expected.replace(cueText, "A forced sign."), deferCompletion: true });
+    } else if (track === state.th) {
+      finishOff();
+      state.completeXhr({ body: expected });
+    }
+  }, { text: "" });
+  f.active = f.th;
+  const file = await assets.loadSecondary(f.video, { watchId: movieId, source: "current" });
+  assert.deepEqual(file?.cues.map(cue => cue.text), [cueText]);
+  assert.equal(f.active, f.th);
+  assert.equal(f.events.length, 1);
+});
+
+test("primary dialogue from before an Off reload rules out a still-painted same-language forced caption", async t => {
+  const expected = webvtt.replace("Language: en", "Language: th");
+  const forced = expected.replace(cueText, "A forced sign.");
+  const entries = [];
+  const f = switchingFixture((state, track) => {
+    if (track !== state.th) return;
+    state.line.innerText = "A forced sign.";
+    state.completeXhr({ body: forced });
+    entries.push({ name: subtitleUrl, startTime: 100, contentType: "text/vtt" });
+  }, { text: cueText, entries, content: expected });
+  f.active = f.th;
+  t.mock.method(globalThis, "fetch", f.fetch);
+  const file = await assets.loadSecondary(f.video, { watchId: movieId, source: "original" });
+  assert.deepEqual(file?.cues, [{ start: 1, end: 5, text: cueText }]);
+  assert.deepEqual(f.requests.map(entry => entry.url), [subtitleUrl]);
+  assert.equal(f.active, f.th);
 });
 
 test("abort restores a secondary selection unless the user or next title already changed the player", async () => {

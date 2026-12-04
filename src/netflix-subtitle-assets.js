@@ -225,12 +225,18 @@
     return text.normalize("NFC").replace(/[\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "").replace(/\s+/g, " ").trim();
   }
 
+  function sameCues(a, b) {
+    return a === b || (a.length === b.length && a.every((cue, i) =>
+      cue.start === b[i].start && cue.end === b[i].end && cue.text === b[i].text));
+  }
+
   function officialNative(track) {
     return track && ["subtitles", "captions"].includes(track.kind) && !["本地字幕", "字幕译文", "第二字幕"].includes(track.label)
       && !/\bforced\b|\[fn\]|强制|強制|บังคับ/i.test(track.label || "");
   }
 
-  async function load(video, { track, source, watchId, language, signal, onDiagnostic, secondary, triedUrls } = {}) {
+  async function load(video, { track, source, watchId, language, signal, onDiagnostic, secondary, files = new Map(),
+    referenceDialogue, previousText, pinReference } = {}) {
     const doc = video?.ownerDocument;
     if (!doc || !/^\d+$/.test(watchId) || signal?.aborted) return null;
     watchId = String(watchId);
@@ -242,11 +248,11 @@
     signal?.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(abort, 8000);
     const requested = shortLanguage(source) && source !== "und" ? source : "";
-    const tried = triedUrls || new Set();
-    const dialogue = dialogueEvidence(video);
+    let dialogue = referenceDialogue || dialogueEvidence(video);
     const confirmed = [language, track?.language, dialogue?.language].find(tag => shortLanguage(tag) && tag !== "und") || "";
     const expected = requested || confirmed;
     let reason = "no_link";
+    let needsDialogue = false;
     function fail(code) {
       try { onDiagnostic?.(code); } catch { /* Diagnostic reporting is optional. */ }
       return null;
@@ -256,7 +262,7 @@
       const declared = shortLanguage(file.language) && file.language;
       if (declared && knownLanguage && !sameLanguage(declared, knownLanguage)) { reason = "identity_mismatch"; return null; }
       if (verifyDialogue) {
-        if (!dialogue || !knownLanguage || (!declared && !verifiedLanguage)) { reason = "needs_dialogue"; return null; }
+        if (!dialogue || !knownLanguage || (!declared && !verifiedLanguage)) { needsDialogue = true; return null; }
         const active = file.cues.filter(cue => cue.start <= dialogue.time && dialogue.time < cue.end);
         if (dialogueText(active.map(cue => cue.text).join(" ")) !== dialogue.text) { reason = "identity_mismatch"; return null; }
       }
@@ -264,14 +270,17 @@
     }
     async function read(raw, knownLanguage, native, verifyDialogue, verifiedLanguage = "", image = false) {
       if (!current()) return null;
-      if (verifyDialogue && (!dialogue || !knownLanguage)) { reason = "needs_dialogue"; return null; }
       const url = allowedUrl(raw, doc.location, native);
-      if (!url || tried.has(url)) return null;
-      tried.add(url);
-      try {
-        const file = await fetchFile(url, controller.signal, image);
-        return current() ? validated(file, knownLanguage, verifyDialogue, verifiedLanguage) : null;
-      } catch { reason = "fetch_failed"; return null; }
+      if (!url) return null;
+      // The target track can be selected before Netflix paints its first line.
+      // Keep the parsed candidate for later dialogue checks in this attempt.
+      if (!files.has(url)) {
+        try { files.set(url, { file: await fetchFile(url, controller.signal, image) }); }
+        catch { files.set(url, { error: "fetch_failed" }); }
+      }
+      const entry = files.get(url);
+      if (entry.error) { reason = entry.error; return null; }
+      return current() ? validated(entry.file, knownLanguage, verifyDialogue, verifiedLanguage) : null;
     }
     try {
       if (!current()) return null;
@@ -299,31 +308,48 @@
       const player = await playerAssets(doc.defaultView, watchId, controller.signal, { secondary });
       const active = shortLanguage(player?.language) && player.language;
       if (!current() || (expected && active && !sameLanguage(active, expected))) return fail("track_changed");
+      dialogue = pinReference && referenceDialogue ? referenceDialogue
+        : (!secondary || player?.displayed ? dialogueEvidence(video) : null) || referenceDialogue;
+      if (dialogue && (dialogue.text === previousText || (shortLanguage(dialogue.language) && active
+        && !sameLanguage(dialogue.language, active)))) dialogue = null;
       const captured = [];
+      const matchingDialogue = [];
       let result;
       for (const item of player?.candidates.slice(0, 8) || []) {
         if (item?.evidence === "captured" && /^\d{1,16}$/.test(item.captureId)) {
-          const useDialogue = dialogue && (!secondary || player.displayed);
-          if ((!useDialogue && !item.uniqueTrack) || !(active || expected)) { reason = "needs_dialogue"; continue; }
-          const record = await playerAssets(doc.defaultView, watchId, controller.signal, { captureId: item.captureId });
-          if (!current()) return fail("track_changed");
-          if (typeof record?.capturedText === "string" && record.capturedText.length <= MAX_BYTES) {
-            try {
-              const file = parseFile(record.capturedText);
-              const unique = item.uniqueTrack === true && shortLanguage(file?.language) && active
-                && sameLanguage(file.language, active);
-              const verified = (unique || useDialogue) && validated(file, active || expected, !unique || (!secondary && !!useDialogue), active || confirmed);
-              if (verified) captured.push(verified);
-            } catch { reason = "invalid_file"; }
+          const key = "capture:" + item.captureId;
+          if (!files.has(key)) {
+            const record = await playerAssets(doc.defaultView, watchId, controller.signal, { captureId: item.captureId });
+            if (!current()) return fail("track_changed");
+            if (typeof record?.capturedText !== "string" || record.capturedText.length > MAX_BYTES) continue;
+            try { files.set(key, { file: parseFile(record.capturedText) }); }
+            catch { files.set(key, { file: null }); }
           }
+          const { file } = files.get(key);
+          if (!file) { reason = "invalid_file"; continue; }
+          const unique = item.uniqueTrack === true && shortLanguage(file.language) && active
+            && sameLanguage(file.language, active);
+          const verifyDialogue = !unique || !!referenceDialogue || (!secondary && !!dialogue);
+          const verified = validated(file, active || expected, verifyDialogue, active || confirmed);
+          if (verified) (verifyDialogue ? matchingDialogue : captured).push(verified);
         } else if (item?.evidence === "track" || (item?.evidence === "image" && secondary?.allowImages)
           || (item?.evidence === "dialogue" && !captured.length)) {
-          result = await read(item.url, active || expected, false, item.evidence === "dialogue", active || confirmed, item.evidence === "image");
-          if (result) break;
+          const weak = item.evidence === "dialogue";
+          const file = await read(item.url, active || expected, false, weak, active || confirmed, item.evidence === "image");
+          if (!file) continue;
+          if (weak) matchingDialogue.push(file);
+          else { result = file; break; }
         }
       }
-      if (captured.length > 1) return fail("identity_mismatch");
-      result ||= captured[0];
+      if (!result) {
+        const matches = captured.length ? captured : matchingDialogue;
+        if (matches.some(file => !sameCues(file.cues, matches[0].cues))) {
+          // A forced-narrative file can share the current sign with the full
+          // dialogue track. A later spoken line can distinguish the two.
+          return fail(captured.length ? "identity_mismatch" : "needs_dialogue");
+        }
+        result = matches[0];
+      }
       if (result) {
         if (player.trackId || active) {
           const latest = await playerAssets(doc.defaultView, watchId, controller.signal, { onlyLanguages: true, secondary });
@@ -333,7 +359,7 @@
       }
     } catch { /* Unsupported layouts and CORS failures leave live captions available. */ }
     finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
-    return fail(reason);
+    return fail(needsDialogue ? "needs_dialogue" : reason);
   }
 
   const secondaryLoads = new WeakMap();
@@ -379,9 +405,22 @@
     if (!allowImages && matches.length && matches.every(entry => entry.isImageBased)) return fail("image_source");
     if (!shortLanguage(wanted)) return fail("source_unavailable");
     const secondary = { language: wanted, trackId: typeof trackId === "string" ? trackId : "", allowImages: allowImages === true };
-    const triedUrls = new Set();
+    // Keep evidence from the user's selected track before briefly switching
+    // through Off. Off can supply a different file in exactly the same language.
+    const targetIsPrimary = current && sameLanguage(current, wanted) && (!trackId || meta.currentTrackId === trackId);
+    const primaryIsText = current && !(meta.tracks || []).some(entry => entry.id === meta.currentTrackId && entry.isImageBased);
+    const initialDialogue = dialogueEvidence(video);
+    const referenceDialogue = targetIsPrimary ? initialDialogue : null;
+    const previousText = targetIsPrimary ? null : initialDialogue?.text;
+    const files = new Map();
     let reason = "no_link";
-    const read = () => load(video, { source: wanted, watchId, signal, secondary, triedUrls, onDiagnostic: code => { reason = code; } });
+    const read = (pinReference = false) => load(video, { source: wanted, watchId, signal, secondary, files,
+      referenceDialogue, previousText, pinReference, onDiagnostic: code => {
+        if (code === "no_link" && reason !== "no_link") return;
+        if (code === "needs_dialogue" && !targetIsPrimary) {
+          reason = primaryIsText ? "target_unverified" : "target_unverified_terminal";
+        } else reason = code;
+      } });
     const existing = await read();
     if (existing || !valid()) return existing;
     if (typeof win.CustomEvent !== "function") return fail(reason);
@@ -394,6 +433,10 @@
         if (shared) return shared;
       }
       if (!valid()) return null;
+      if (targetIsPrimary && files.size && dialogueEvidence(video)?.text !== referenceDialogue?.text) {
+        const refreshed = await read();
+        if (refreshed || !valid()) return refreshed;
+      }
       const token = win.crypto.randomUUID();
       let issued = false;
       try {
@@ -403,7 +446,9 @@
         const until = Date.now() + 2450;
         do {
           if (!valid()) return null;
-          const file = await read();
+          // Off may still be painting a same-language forced subtitle after
+          // the player acknowledges restoration. Keep the pre-switch sample.
+          const file = await read(reply.selection.reload === true);
           if (file && valid()) return file;
           await waitForAsset(win, signal);
         } while (valid() && Date.now() < until);
@@ -434,7 +479,7 @@
     return result?.selection?.status === "applied";
   }
 
-  const api = Object.freeze({ load, describe, parseFile, loadSecondary, setPrimary });
+  const api = Object.freeze({ load, describe, parseFile, loadSecondary, setPrimary, dialogueEvidence });
   if (typeof module === "object" && module.exports) module.exports = api;
   root.NetflixSubtitleAssets = api;
 })(globalThis);
