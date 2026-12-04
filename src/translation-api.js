@@ -115,6 +115,14 @@
     return ordered;
   }
 
+  function wholeRequest(cues, track) {
+    const body = translationRequest({ texts: [], target: track.target, title: track.title, sourceLanguage: track.source });
+    body.input = JSON.stringify({ title: track.title, sourceLanguage: track.source, targetLanguage: track.target, cues });
+    body.max_output_tokens = 32768;
+    body.stream = false;
+    return body;
+  }
+
   async function readStreamedResponse(response) {
     if (!response.body) return null;
     const reader = response.body.getReader();
@@ -125,14 +133,14 @@
         const { value, done } = await reader.read();
         const events = (partial + decoder.decode(value, { stream: !done })).split(/\r?\n\r?\n/);
         partial = done ? "" : events.pop();
-        if (partial.length > 512_000) return null;
+        if (partial.length > 2_000_000) return null;
         for (const block of events) {
           const data = block.split(/\r?\n/).filter(line => line.startsWith("data:"))
             .map(line => line.slice(5).trimStart()).join("\n");
           if (!data || data === "[DONE]") continue;
-          if (data.length > 512_000) return null;
+          if (data.length > 2_000_000) return null;
           const event = JSON.parse(data);
-          if (event.type === "response.completed") return event.response;
+          if (event.type === "response.completed" || event.type === "response.incomplete") return event.response;
           if (["error", "response.failed", "response.incomplete"].includes(event.type)) return null;
         }
         if (done) return null;
@@ -200,5 +208,5 @@
     }
   }
 
-  globalThis.NetflixSubtitleTranslationApi = Object.freeze({ translateCues });
+  globalThis.NetflixSubtitleTranslationApi = Object.freeze({ translateCues, wholeRequest, readStreamedResponse, isPlaybackSender });
 })();

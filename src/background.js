@@ -1,6 +1,6 @@
 "use strict";
 
-importScripts("config.js", "netflix-catalog.js", "latest-catalog.js", "translation-api.js");
+importScripts("config.js", "netflix-catalog.js", "latest-catalog.js", "translation-api.js", "subtitle-parser.js", "track-file.js", "track-service.js");
 
 const config = globalThis.NetflixSubtitleConfig;
 const catalog = globalThis.NetflixSubtitleCatalog;
@@ -537,6 +537,10 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (["NCH_TRACK_LOOKUP","NCH_TRACK_GENERATE"].includes(message?.type)) {
+    globalThis.NetflixTrackService(message, sender).then(sendResponse);
+    return true;
+  }
   if (message?.type === "NCH_TRANSLATE_CUES") {
     globalThis.NetflixSubtitleTranslationApi.translateCues(message, sender).then(
       sendResponse,

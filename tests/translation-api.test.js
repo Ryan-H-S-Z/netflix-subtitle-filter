@@ -46,7 +46,7 @@ function worker({ key = "fixture-key", permitted = true, fetch, timeout } = {}) 
     }
   };
   const context = vm.createContext({
-    chrome: browser, URL, AbortController, TextDecoder, clearTimeout, setTimeout: timeout || setTimeout,
+    chrome: browser, URL, AbortController, TextEncoder, TextDecoder, clearTimeout, setTimeout: timeout || setTimeout,
     setInterval, clearInterval,
     fetch(url, init) { requests.push({ url, init }); return api(url, init); }
   });

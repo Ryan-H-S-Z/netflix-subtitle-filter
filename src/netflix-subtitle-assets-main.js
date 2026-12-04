@@ -627,7 +627,7 @@
   }
   // Dispatch the selection synchronously so an aborted isolated request cannot
   // leave a queued page-world operation behind. Only the confirming reads poll.
-  win.addEventListener("nch-select-subtitle-track", event => {
+  win.addEventListener("nch-select-subtitle-track", async event => {
     if (typeof event.detail !== "string" || event.detail.length > 512) return;
     try {
       const command = JSON.parse(event.detail);
@@ -635,6 +635,17 @@
       if (!/^[a-z0-9-]{8,64}$/i.test(id) || !watchId || watchId !== activeTitle()) return;
       let selection = { status: "unsupported" };
       try {
+        if (command.action === "primary") {
+          if (temporary) selection = { status: "busy" };
+          else {
+            const state = playerTrack(watchId);
+            const { best, targetId } = resolveTrack(state, command.language, command.trackId, true);
+            if (best && typeof state.player.setTimedTextTrack === "function") {
+              if (selectedId(state.active) !== targetId) await state.player.setTimedTextTrack(best);
+              selection = { status: "applied" };
+            }
+          }
+        }
         if (command.action === "borrow" || command.action === "release") selection = temporarySelection(watchId, command);
       } catch { /* No compatible player. */ }
       win.postMessage({ type: replyType, id, watchId, selection, candidates: [] }, win.location.origin);

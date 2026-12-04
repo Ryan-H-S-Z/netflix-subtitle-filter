@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "Netflix Subtitle Filter",
-  "version": "1.4.2",
+  "version": "1.5.3",
   "description": "Filter Netflix by subtitle language, import subtitles and show a second official or AI-translated full subtitle track.",
   "minimum_chrome_version": "114",
   "permissions": [
     "storage"
   ],
   "host_permissions": [
-    "https://www.netflix.com/*"
+    "https://www.netflix.com/*",
+    "https://service.zkteco.co.th/*"
   ],
   "optional_host_permissions": [
     "https://api.openai.com/*"

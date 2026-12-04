@@ -9,7 +9,7 @@
   const MAX_PARALLEL_BATCHES = 2;
   const PLAYHEAD_BATCH_SECONDS = 60;
 
-  function createController({ loadFile, translate, now = Date.now }) {
+  function createController({ loadFile, translate, translateTrack, now = Date.now }) {
     let inFlight = 0;
     let job = null;
     let active = false;
@@ -131,8 +131,34 @@
       return { start, end, busyRetries: 0 };
     }
 
+    async function fetchTrack(state) {
+      const queue = state.queue;
+      queue.pending = 1;
+      try {
+        const result = await translateTrack({
+          watchId: String(state.watchId), source: state.language || "und", target: state.target,
+          title: (state.title || "").slice(0, 180),
+          rows: state.rows.map(row => {
+            const start = Math.round(row.start * 1000);
+            return [start, Math.max(start + 1, Math.round(row.end * 1000)), row.text];
+          })
+        }, () => active && job === state && state.queue === queue);
+        if (job !== state || state.queue !== queue) return;
+        if (!result?.ok || result.translations?.length !== state.rows.length) {
+          state.error = result?.error || "api"; return;
+        }
+        state.rows.forEach((row, i) => { row.translation = result.translations[i]; });
+        state.done = state.rows.length;
+      } catch { if (state.queue === queue) state.error = "network"; }
+      finally { queue.pending = 0; }
+    }
+
     function schedule(state) {
       if (state !== job || !active || !state.queue || state.recheckSource || state.video.seeking) return;
+      if (translateTrack) {
+        if (!state.error && !state.queue.pending && state.done < state.rows.length) void fetchTrack(state);
+        return;
+      }
       while (inFlight < MAX_PARALLEL_BATCHES && !state.error && now() >= state.queue.availableAt) {
         const batch = nextBatch(state);
         if (!batch) return;

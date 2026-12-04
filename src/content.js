@@ -1010,6 +1010,8 @@
       state.forcedToolbarVisible = true;
       updateMode();
       setPanelOpen(true);
+      if (message.section === "style") shadow.getElementById("nch-translate-side")?.focus();
+      if (message.section === "file") elements.fileInput.focus();
     }
   });
 

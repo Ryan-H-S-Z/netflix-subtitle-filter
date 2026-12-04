@@ -9,15 +9,80 @@
   <body>
     <main>
       <header>
-        <img class="logo" src="../assets/icon-128.png" alt="" aria-hidden="true">
-        <div>
-          <h1 data-i18n="headerTitle">Netflix Subtitle Filter</h1>
-          <p data-i18n="headerSubtitle">Filter and label titles by subtitle rules</p>
-        </div>
+        <span class="brand-mark" aria-hidden="true">CC</span><strong data-i18n="brand"></strong>
+        <button id="settings-button" data-i18n-aria-label="settings" aria-controls="settings-view"><img src="../assets/settings.svg" alt=""></button>
       </header>
+      <nav class="view-tabs">
+        <button data-view="player" aria-controls="player-view" aria-pressed="true" data-i18n="translationSetup"></button>
+        <button data-view="library" aria-controls="library-view" aria-pressed="false" data-i18n="subtitleLabels"></button>
+      </nav>
+      <section class="view" id="library-view" hidden>
+        <div class="row"><h1 tabindex="-1" data-i18n="library"></h1><label class="switch"><span id="filter-state-label"></span><input id="filter-enabled" type="checkbox" role="switch" data-i18n-aria-label="autoFilter" disabled></label></div>
+        <div class="panel"><small data-i18n="currentRule"></small><h2 id="rule-title"></h2><p id="rule-expression"></p></div>
+        <section class="stack"><strong data-i18n="presets"></strong><div class="preset-row"><button class="mini" id="preset-chinese" type="button" disabled data-i18n="presetChinese">有中文即可</button>
+<button class="mini" id="preset-chinese-english" type="button" disabled data-i18n="presetChineseEnglish">中文 + 英文</button>
+<button class="mini" id="preset-chinese-thai" type="button" disabled data-i18n="presetChineseThai">中文 + 泰文</button></div>
+          <button class="nav" data-view="custom"><b data-i18n="custom"></b><span data-i18n="edit"></span></button>
+        </section>
+        <div class="row divided"><strong data-i18n="unmatched"></strong>
+          <div class="segment" role="group" data-i18n-aria-label="unmatched">
+            <label><input type="radio" name="unsupported" id="mark-unsupported" disabled><span data-i18n="mark"></span></label>
+            <label><input type="radio" name="unsupported" id="hide-unsupported" disabled><span data-i18n="hide"></span></label>
+          </div>
+        </div>
+      </section>
+      <section class="view" id="player-view">
+        <div class="panel language-pair">
+          <label for="primary-language" data-i18n="primaryTrack"></label>
+          <select id="primary-language" disabled></select>
+          <label for="secondary-language" data-i18n="translationSetup"></label>
+          <select id="secondary-language" disabled></select>
+        </div>
+      <details class="card player-card" id="translation-card">
+        <summary><strong data-i18n="trackOptions"></strong><span class="value" id="secondary-value"></span></summary>
+        <div class="player-body">
+          <div class="translation-options">
+            <label id="track-variant-label" for="translation-target" data-i18n="trackVariant" hidden>Subtitle track</label>
+            <select id="translation-target" hidden disabled></select>
+            <label id="translation-source-label" for="translation-source" data-i18n="translationSource">Translate from</label>
+            <select id="translation-source" disabled></select>
+          </div>
+          <div class="subtitle-actions">
+            <button class="primary" id="translation-action" type="button" disabled data-i18n="translationLoadOfficial">Load Netflix subtitles</button>
+            <button class="secondary" id="translation-stop" type="button" disabled hidden data-i18n="translationStop">Turn off</button>
+          </div>
+          <p id="translation-run-status" role="status" aria-live="polite"></p>
+          <details id="translation-key-settings">
+            <summary data-i18n="translationKeyLabel">Your OpenAI API key</summary>
+            <form id="translation-key-form" autocomplete="off">
+              <div class="translation-key-row">
+                <input id="translation-key" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" aria-label="Your OpenAI API key" data-i18n-aria-label="translationKeyLabel" disabled>
+                <button id="save-translation-key" type="submit" class="secondary" data-i18n="translationKeySave" disabled>Save key</button>
+              </div>
+            </form>
+            <div class="translation-key-row">
+              <span id="translation-key-status" role="status" aria-live="polite"></span>
+              <button id="clear-translation-key" type="button" class="text-button" data-i18n="translationKeyClear" hidden disabled>Clear key</button>
+            </div>
+          </details>
+        </div>
+      </details>
 
-      <div class="status" id="status" role="status" aria-live="polite" data-i18n="statusSettingsLoading">正在读取当前设置…</div>
 
+        <button class="nav" id="style-button"><b data-i18n="subStyle"></b><span data-i18n="styleOptions"></span></button>
+        <div class="divided"><button class="nav" id="open-player-panel"><b data-i18n="importFile"></b><span data-i18n="selectFile"></span></button><small>SRT · VTT · ASS · SSA</small></div>
+      </section>
+      <section class="view" id="custom-view" hidden>
+        <div class="row"><h1 tabindex="-1" data-i18n="custom"></h1><button class="back" data-view="library" data-i18n="backLibrary"></button></div>
+        <div id="filter-groups" class="stack"></div>
+        <button class="plain" id="add-group" data-i18n="newGroup" disabled></button>
+        <details><summary data-i18n="morePresets"></summary><div class="preset-row"><button class="mini" id="preset-simplified-english" type="button" disabled data-i18n="presetSimplifiedEnglish">简中 + 英文</button>
+<button class="mini" id="preset-traditional-english" type="button" disabled data-i18n="presetTraditionalEnglish">繁中 + 英文</button></div></details>
+        <p class="divided" id="custom-expression"></p>
+        <button class="primary" id="apply-filter" data-i18n="apply" disabled></button>
+      </section>
+      <section class="view" id="settings-view" hidden>
+        <div class="row"><h1 tabindex="-1" data-i18n="settings"></h1><button class="back" id="settings-back" data-i18n="back"></button></div>
       <section class="card locale-card">
         <label class="locale-row" for="ui-language">
           <span class="locale-icon" aria-hidden="true" title="Language / 语言 / 語言">
@@ -48,97 +113,6 @@
         </label>
       </section>
 
-      <section class="card filter-card">
-        <label class="toggle-row main-toggle">
-          <span>
-            <strong><span data-i18n="autoFilter">自动筛选</span> <em class="switch-state" id="filter-state-label" data-i18n="stateLoading">读取中</em></strong>
-            <small data-i18n="autoFilterHint">切换后立即生效；适用于首页、电影、节目、最新、片单和搜索</small>
-          </span>
-          <input id="filter-enabled" type="checkbox" role="switch" disabled>
-        </label>
-
-        <div class="how-to">
-          <strong data-i18n="howTo">怎么用</strong>
-          <span data-i18n="howStep1">① 选择一个快捷条件或在下方自定义</span>
-          <span data-i18n="howStep2">② 点击红色的“保存并立即筛选”</span>
-          <span data-i18n="howStep3">以后打开 Netflix 会自动使用，不必重复点击</span>
-        </div>
-
-        <div class="section-heading">
-          <strong data-i18n="chooseConditions">选择字幕条件</strong>
-          <small data-i18n="presets">快捷选择</small>
-        </div>
-        <div class="preset-row" aria-label="快捷字幕条件" data-i18n-aria-label="presetAria">
-          <button class="mini" id="preset-chinese" type="button" disabled data-i18n="presetChinese">有中文即可</button>
-          <button class="mini" id="preset-chinese-english" type="button" disabled data-i18n="presetChineseEnglish">中文 + 英文</button>
-          <button class="mini" id="preset-simplified-english" type="button" disabled data-i18n="presetSimplifiedEnglish">简中 + 英文</button>
-          <button class="mini" id="preset-traditional-english" type="button" disabled data-i18n="presetTraditionalEnglish">繁中 + 英文</button>
-          <button class="mini" id="preset-chinese-thai" type="button" disabled data-i18n="presetChineseThai">中文 + 泰文</button>
-        </div>
-
-        <div class="logic-help" aria-label="条件组合规则" data-i18n-aria-label="logicAria">
-          <span><b data-i18n="sameBoxLabel">同一个框：</b><span data-i18n="sameBoxText">有任意一种即可</span></span>
-          <span><b data-i18n="differentBoxLabel">不同框：</b><span data-i18n="differentBoxText">每个框都必须满足</span></span>
-        </div>
-
-        <div class="groups" id="filter-groups"></div>
-        <button class="add-group" id="add-group" type="button" disabled data-i18n="addGroup">＋ 增加一个“还必须包含”的条件</button>
-
-        <label class="toggle-row unsupported-mode-toggle">
-          <span>
-            <strong data-i18n="unsupportedModeLabel">隐藏不符合字幕条件的影片</strong>
-            <small data-i18n="unsupportedModeHint">关闭后保留并标红已确认不符合项；资料未知影片不标红</small>
-          </span>
-          <input id="hide-unsupported" type="checkbox" role="switch" disabled>
-        </label>
-
-        <button class="primary" id="apply-filter" type="button" disabled data-i18n="saveApply">保存并立即筛选</button>
-        <button class="text-button refresh" id="refresh-filter" type="button" disabled data-i18n="manualRefresh">结果不对？清除全部缓存并重新读取</button>
-
-        <div class="latest-refresh-card">
-          <span class="latest-refresh-icon" aria-hidden="true">↻</span>
-          <span>
-            <strong data-i18n="latestRefresh">新片字幕复查</strong>
-            <small data-i18n="latestRefreshHint">未确认字幕的新片会保留。浏览这些新片时，距上次检查满 1 小时可再次核对。</small>
-          </span>
-          <b class="latest-refresh-state" data-i18n="alwaysOn">自动</b>
-        </div>
-
-        <p class="hint" data-i18n="cacheHint">平时最多沿用 24 小时的字幕目录。需要立即核对时，可点击上方按钮清除缓存并重新读取。</p>
-      </section>
-
-      <details class="card player-card" id="translation-card">
-        <summary data-i18n="translationSetup">Second subtitles</summary>
-        <div class="player-body">
-          <div class="translation-options">
-            <label for="translation-target" data-i18n="translationTarget">Second subtitle language</label>
-            <select id="translation-target" disabled></select>
-            <label id="translation-source-label" for="translation-source" data-i18n="translationSource">Translate from</label>
-            <select id="translation-source" disabled></select>
-          </div>
-          <p id="translation-ai-hint" data-i18n="translationHowTo" hidden>Translation sends the title and source subtitles to OpenAI in batches and uses your API credit. Your current position takes priority. Each translated batch appears at its original timestamps.</p>
-          <div class="subtitle-actions">
-            <button class="primary" id="translation-action" type="button" disabled data-i18n="translationLoadOfficial">Load Netflix subtitles</button>
-            <button class="secondary" id="translation-stop" type="button" disabled hidden data-i18n="translationStop">Turn off</button>
-          </div>
-          <p id="translation-run-status" role="status" aria-live="polite"></p>
-          <details id="translation-key-settings">
-            <summary data-i18n="translationKeyLabel">Your OpenAI API key</summary>
-            <form id="translation-key-form" autocomplete="off">
-              <div class="translation-key-row">
-                <input id="translation-key" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" aria-label="Your OpenAI API key" data-i18n-aria-label="translationKeyLabel" aria-describedby="translation-key-hint" disabled>
-                <button id="save-translation-key" type="submit" class="secondary" data-i18n="translationKeySave" disabled>Save key</button>
-              </div>
-            </form>
-            <p id="translation-key-hint" data-i18n="translationKeyHint">The key is kept for this browser session and cleared when Chrome restarts or the extension reloads.</p>
-            <div class="translation-key-row">
-              <span id="translation-key-status" role="status" aria-live="polite"></span>
-              <button id="clear-translation-key" type="button" class="text-button" data-i18n="translationKeyClear" hidden disabled>Clear key</button>
-            </div>
-          </details>
-        </div>
-      </details>
-
       <details class="card player-card">
         <summary><span data-i18n="playerSummary">播放时导入本地字幕</span> <small data-i18n="optionalFeature">可选功能</small></summary>
         <div class="player-body">
@@ -162,10 +136,29 @@
             <input id="show-floating" type="checkbox" role="switch">
           </label>
 
-          <button class="secondary" id="open-player-panel" type="button" data-i18n="openPlayerPanel">打开播放页字幕面板</button>
           <button class="text-button" id="open-official-catalog" type="button" data-i18n="openOfficialCatalog">备用：按所选中文字形打开官方字幕目录</button>
         </div>
       </details>
+        <form id="service-token-form" class="stack">
+          <label for="service-token" data-i18n="serviceToken"></label>
+          <input type="password" id="service-token" autocomplete="off" spellcheck="false">
+          <button type="submit" data-i18n="apply"></button>
+        </form>
+        <button class="text-button refresh" id="refresh-filter" type="button" disabled data-i18n="manualRefresh">结果不对？清除全部缓存并重新读取</button>
+
+        <div class="latest-refresh-card">
+          <span class="latest-refresh-icon" aria-hidden="true">↻</span>
+          <span>
+            <strong data-i18n="latestRefresh">新片字幕复查</strong>
+            <small data-i18n="latestRefreshHint">未确认字幕的新片会保留。浏览这些新片时，距上次检查满 1 小时可再次核对。</small>
+          </span>
+          <b class="latest-refresh-state" data-i18n="alwaysOn">自动</b>
+        </div>
+
+        <p class="hint" data-i18n="cacheHint">平时最多沿用 24 小时的字幕目录。需要立即核对时，可点击上方按钮清除缓存并重新读取。</p>
+
+      </section>
+      <div id="status" role="status" aria-live="polite" hidden></div>
     </main>
 
     <script src="../src/config.js"></script>

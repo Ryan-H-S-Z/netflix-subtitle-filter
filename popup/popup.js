@@ -12,13 +12,15 @@
   const addGroupButton = document.getElementById("add-group");
   const applyFilterButton = document.getElementById("apply-filter");
   const refreshFilterButton = document.getElementById("refresh-filter");
-  const presetButtons = [
-    document.getElementById("preset-chinese"),
-    document.getElementById("preset-chinese-english"),
-    document.getElementById("preset-simplified-english"),
-    document.getElementById("preset-traditional-english"),
-    document.getElementById("preset-chinese-thai")
+  const presets = [
+    ["preset-chinese", "presetChinese", [["zh-hant", "zh-hans"]]],
+    ["preset-chinese-english", "presetChineseEnglish", [["zh-hant", "zh-hans"], ["en"]]],
+    ["preset-chinese-thai", "presetChineseThai", [["zh-hant", "zh-hans"], ["th"]]],
+    ["preset-simplified-english", "presetSimplifiedEnglish", [["zh-hans"], ["en"]]],
+    ["preset-traditional-english", "presetTraditionalEnglish", [["zh-hant"], ["en"]]]
   ];
+  const presetButtons = presets.map(([id]) => document.getElementById(id));
+  const markUnsupported = document.getElementById("mark-unsupported");
   const openPlayerPanelButton = document.getElementById("open-player-panel");
   const openOfficialCatalogButton = document.getElementById("open-official-catalog");
   const showFloatingInput = document.getElementById("show-floating");
@@ -33,7 +35,7 @@
   const translationSource = document.getElementById("translation-source");
   const translationTarget = document.getElementById("translation-target");
   const sourceLabel = document.getElementById("translation-source-label");
-  const aiHint = document.getElementById("translation-ai-hint");
+  const variantLabel = document.getElementById("track-variant-label");
   const keySettings = document.getElementById("translation-key-settings");
   const stopTranslation = document.getElementById("translation-stop");
   const translationAction = document.getElementById("translation-action");
@@ -59,6 +61,40 @@
   let pickerSignature = "";
   let subtitleDraftChanged = false;
   let translationMessage = "statusSettingsLoading";
+
+  let view = "player";
+  let settingsReturnView = "player";
+  let navigated = false;
+  let savedFilter = rules.normalizeFilter(rules.DEFAULT_CARD_FILTER);
+
+  function showView(next, userAction = true) {
+    if (userAction) navigated = true;
+    if (next === "settings" && view !== "settings") settingsReturnView = view;
+    if ((view === "custom" || (view === "settings" && settingsReturnView === "custom")) && ["library", "player"].includes(next) && filterDraftDirty) {
+      filterDraft = rules.normalizeFilter(savedFilter);
+      filterEnabledInput.checked = filterDraft.enabled;
+      filterDraftDirty = false;
+      renderGroups();
+      updateFilterStateLabel();
+    }
+    view = next;
+    for (const tab of document.querySelectorAll(".view-tabs button")) {
+      tab.setAttribute("aria-pressed", String(tab.dataset.view === next || (tab.dataset.view === "library" && next === "custom")));
+    }
+    for (const name of ["library", "player", "custom", "settings"]) {
+      document.getElementById(name + "-view").hidden = name !== next;
+    }
+    status.hidden = true;
+    document.documentElement.scrollTop = 0;
+    if (userAction) document.querySelector?.("#" + next + "-view h1")?.focus();
+  }
+
+  for (const button of document.querySelectorAll("[data-view]")) {
+    button.addEventListener("click", () => showView(button.dataset.view));
+  }
+  document.getElementById("settings-button").addEventListener("click", () =>
+    showView(view === "settings" ? settingsReturnView : "settings"));
+  document.getElementById("settings-back").addEventListener("click", () => showView(settingsReturnView));
 
   function t(key, values) {
     return uiI18n.t(uiLanguage, key, values);
@@ -157,6 +193,7 @@
     for (const element of document.querySelectorAll("[data-i18n-aria-label]")) {
       element.setAttribute("aria-label", t(element.dataset.i18nAriaLabel));
     }
+    renderPair();
     if (pickerSignature) setSubtitleChoices(subtitleChoice());
     renderTranslationState();
   }
@@ -200,6 +237,7 @@
   }
 
   function setStatus(message, isError = false) {
+    status.hidden = false;
     status.textContent = message;
     status.style.color = isError ? "#ff9ca2" : "#b9e8c9";
     status.style.background = isError ? "rgba(229, 9, 20, .1)" : "rgba(70, 199, 120, .1)";
@@ -228,6 +266,10 @@
     const locked = controlsLocked();
     const globallySelected = selectedCodes();
 
+    markUnsupported.disabled = locked;
+    markUnsupported.checked = !hideUnsupportedInput.checked;
+    document.getElementById("settings-button").disabled = locked;
+    for (const button of document.querySelectorAll("[data-view]")) button.disabled = locked;
     uiLanguageSelect.disabled = locked;
     filterEnabledInput.disabled = locked;
     hideUnsupportedInput.disabled = locked;
@@ -323,7 +365,8 @@
 
   function setSubtitleChoices(choice) {
     const tracks = Array.isArray(translationState?.available) ? translationState.available : [];
-    const signature = JSON.stringify([uiLanguage, tracks]);
+    const requested = pair.secondarySubtitleLanguage || "";
+    const signature = JSON.stringify([uiLanguage, tracks, requested]);
     if (signature !== pickerSignature) {
       pickerSignature = signature;
       tracksInPicker = new Map();
@@ -340,8 +383,10 @@
       for (const track of tracks) {
         const value = officialValue(track);
         if (tracksInPicker.has(value) || !track.language) continue;
-        addOption(official, value, track.label || languageLabel(track.language));
-        tracksInPicker.set(value, track);
+        if (requested && config.matchOfficialLanguage([track], requested)) {
+          addOption(official, value, track.label || languageLabel(track.language));
+          tracksInPicker.set(value, track);
+        }
         if (!track.isImageBased && !sources.has(track.language)) {
           addOption(translationSource, track.language, languageLabel(track.language));
           sources.add(track.language);
@@ -353,16 +398,13 @@
         }
       }
       if (tracksInPicker.size) translationTarget.appendChild(official);
-      for (const language of languageList) {
-        if (!config.matchOfficialLanguage(tracks, language.code)) {
-          addOption(ai, "ai:" + language.code, languageLabel(language.code));
-        }
+      if (!tracksInPicker.size && Object.hasOwn(config.LANGUAGES, requested)) {
+        addOption(ai, "ai:" + requested, languageLabel(requested));
       }
       if (ai.children.length) translationTarget.appendChild(ai);
     }
 
-    const requested = choice.kind === "official" ? choice.language || choice.target : choice.target;
-    const matching = (choice.trackId && tracks.find(item => item.id === choice.trackId))
+    const matching = (choice.trackId && [...tracksInPicker.values()].find(item => item.id === choice.trackId))
       || config.matchOfficialLanguage(tracks, requested);
     // If a chosen official track disappears, require a new choice before spending API credit.
     translationTarget.value = matching ? officialValue(matching)
@@ -378,7 +420,7 @@
     bulk_unavailable: "translationWholeUnavailable", bulk_invalid: "translationWholeUnavailable",
     bulk_ready: "translationComplete", bulk_buffered: "translationBuffered",
     auth: "translationAuth", busy: "translationBusy", rate_limit: "translationRateLimit", network: "translationNetworkError",
-    no_key: "translationNeedKey", permission: "translationPermissionDenied",
+    cancelled: "stateOff", no_key: "translationNeedKey", permission: "translationPermissionDenied",
     api: "translationFailed", invalid: "translationFailed"
   };
   const subtitleReadErrors = {
@@ -392,20 +434,24 @@
     const active = translationState?.enabled === true;
     const locked = !initialized || !translationState || translationActionPending;
     const official = choice.kind === "official";
+
+    document.getElementById("secondary-value").textContent = active
+      ? languageLabel(translationState.language || translationState.target) : t("stateOff");
+    translationTarget.hidden = variantLabel.hidden = !official || tracksInPicker.size < 2;
     const healthyJob = active && ["bulk_loading", "bulk_progress", "bulk_ready", "official_ready"].includes(translationState.status);
     const alreadyLoaded = healthyJob && choice.kind === translationState.kind && (official
       ? choice.target === (translationState.language || translationState.target)
         && (!translationState.trackId || choice.trackId === translationState.trackId)
       : choice.target === translationState.target && choice.source === translationState.source);
-    translationAction.disabled = locked || !choice.kind || alreadyLoaded || (!official && !hasTranslationKey);
+    translationAction.disabled = locked || !choice.kind || alreadyLoaded;
     translationAction.dataset.i18n = official ? "translationLoadOfficial" : "translationStart";
     translationAction.textContent = t(translationAction.dataset.i18n);
     stopTranslation.hidden = !active;
     stopTranslation.disabled = locked || !active;
     translationTarget.disabled = locked;
     translationSource.disabled = locked || official;
-    translationSource.hidden = sourceLabel.hidden = official;
-    aiHint.hidden = choice.kind !== "ai";
+    translationSource.hidden = sourceLabel.hidden = choice.kind !== "ai";
+    translationAction.hidden = !choice.kind;
     keySettings.hidden = official && !hasTranslationKey;
 
     const fileError = active && translationState.status === "bulk_unavailable" && subtitleReadErrors[translationState.reason];
@@ -414,8 +460,9 @@
         : translationStatusKeys[translationState.status] || "translationFinding"
       : !choice.kind ? "translationChooseTarget" : official ? "translationOfficialFree"
         : translationState?.inventoryReady === false ? "translationCheckingTracks"
-        : !hasTranslationKey ? "translationNeedKey" : "translationInactive");
+        : "trackLookupHint");
     const progress = !translationMessage && active && translationState.status === "bulk_progress" && translationState.total > 0;
+    translationRunStatus.hidden = !progress && key === "trackLookupHint";
     translationRunStatus.textContent = progress
       ? t(translationState.inFlight ? "translationBatches" : "translationProgress",
         { done: translationState.done || 0, total: translationState.total, count: translationState.inFlight })
@@ -448,8 +495,7 @@
       if (tab && (initial || (tab.id === playbackTab?.id && tab.watchId === playbackTab.watchId))) {
         if (initial) {
           // Show the playback controls first when the popup is opened on a title.
-          status.after(translationCard);
-          translationCard.open = true;
+          if (!navigated) showView("player", false);
         }
         response = await chrome.tabs.sendMessage(tab.id, { type: "NCH_GET_TRANSLATION_STATE" }, { frameId: 0 });
       }
@@ -457,19 +503,12 @@
       if (response?.ok && response.watchId === tab?.watchId) {
         const preserve = !initial && (subtitleDraftChanged || (!response.enabled && !translationState?.enabled));
         let choice = preserve ? subtitleChoice() : response;
-        const firstInventory = !subtitleDraftChanged && !translationState?.available?.length;
-        if ((initial || firstInventory) && !response.enabled && !hasTranslationKey && response.available?.length
-          && !config.matchOfficialLanguage(response.available, response.target)) {
-          const primary = response.available.find(item => item.id && item.id === response.currentTrackId)
-            || config.matchOfficialLanguage(response.available, response.currentLanguage);
-          const track = response.available.find(item => item.language !== primary?.language) || response.available[0];
-          choice = { kind: "official", target: track.language, trackId: track.id, source: response.source };
-        }
         playbackTab = tab;
         translationState = response;
+        renderPair();
         translationMessage = "";
         setSubtitleChoices(choice);
-        if (initial && subtitleChoice().kind === "ai" && !hasTranslationKey) keySettings.open = true;
+        if (initial) keySettings.open = false;
       } else {
         translationState = null;
         translationMessage = !tab ? "openWatchFirst" : initial ? "refreshWatchFirst" : "translationTitleChanged";
@@ -500,11 +539,6 @@
         return;
       }
       if (kind === "ai") {
-        if (!await sessionHasTranslationKey()) {
-          hasTranslationKey = false;
-          translationMessage = "translationNeedKey";
-          return;
-        }
         // The player can discover official tracks after the popup first opens.
         const latest = await chrome.tabs.sendMessage(tab.id, { type: "NCH_GET_TRANSLATION_STATE" }, { frameId: 0 });
         if (!latest?.ok || latest.watchId !== tab.watchId) {
@@ -611,13 +645,13 @@
   function createChip(groupIndex, language) {
     const chip = document.createElement("span");
     chip.className = "chip";
-    const label = languageLabel(language.code);
+    const label = languageLabel(language.code, true);
     chip.append(document.createTextNode(label));
 
     const remove = document.createElement("button");
     remove.type = "button";
     remove.setAttribute("aria-label", t("removeLanguage", { language: label }));
-    remove.title = t("removeLanguage", { language: label });
+    remove.title = t("removeLanguage", { language: languageLabel(language.code) });
     remove.textContent = "×";
     remove.disabled = controlsLocked();
     remove.addEventListener("click", () => removeLanguage(groupIndex, language.code));
@@ -633,9 +667,9 @@
     head.className = "group-head";
     const title = document.createElement("div");
     title.className = "group-title";
-    title.textContent = groupIndex === 0
-      ? t("firstGroupTitle")
-      : t("nextGroupTitle");
+    title.textContent = t("groupNumber", { number: groupIndex + 1 });
+    const hint = document.createElement("small");
+    hint.textContent = t("anyLanguage");
     head.appendChild(title);
 
     const removeGroup = document.createElement("button");
@@ -648,7 +682,7 @@
       renderGroups();
       markFilterDraftChanged();
     });
-    head.appendChild(removeGroup);
+    head.append(hint, removeGroup);
     wrapper.appendChild(head);
 
     const chips = document.createElement("div");
@@ -695,11 +729,16 @@
       markFilterDraftChanged();
     });
     addRow.append(select, addLanguage);
-    wrapper.appendChild(addRow);
+    const picker = document.createElement("details");
+    const toggle = document.createElement("summary");
+    toggle.textContent = t("addShort");
+    picker.append(toggle, addRow);
+    wrapper.appendChild(picker);
     return wrapper;
   }
 
   function renderGroups() {
+    renderRuleSummary();
     groupsContainer.replaceChildren();
     const globallySelected = selectedCodes();
 
@@ -714,6 +753,21 @@
     });
 
     syncControlStates();
+  }
+
+  function ruleSignature(groups) {
+    return groups.map(group => [...group].sort().join("|")).sort().join("&");
+  }
+
+  function renderRuleSummary() {
+    const signature = ruleSignature(filterDraft.groups);
+    const preset = presets.find(([, , groups]) => ruleSignature(groups) === signature);
+    const expression = filterDraft.groups.map(group => group
+      .map(code => languageLabel(code, true)).join(t("orWord"))).join(t("requiredTogether"));
+    document.getElementById("rule-title").textContent = preset ? t(preset[1]) : t("custom");
+    document.getElementById("rule-expression").textContent = expression;
+    document.getElementById("custom-expression").textContent = expression;
+    presets.forEach((entry, index) => presetButtons[index].setAttribute("aria-pressed", String(entry === preset)));
   }
 
   function expressionLabel(filter) {
@@ -739,8 +793,9 @@
         showBadges: true,
         unsupportedMode: rules.unsupportedModeFromHideToggle(hideUnsupportedInput.checked)
       });
-      filterDraft = filterToSave;
       await chrome.storage.sync.set({ cardFilter: filterToSave });
+      savedFilter = filterToSave;
+      filterDraft = rules.normalizeFilter(filterToSave);
       filterDraftDirty = false;
       updateFilterStateLabel();
 
@@ -756,12 +811,19 @@
       } else {
         setStatus(t("savedFiltering", { expression: expressionLabel(filterToSave) }));
       }
+      return true;
     } catch (_error) {
-      filterDraftDirty = true;
+      if (view !== "custom") {
+        filterDraft = rules.normalizeFilter(savedFilter);
+        filterEnabledInput.checked = filterDraft.enabled;
+        hideUnsupportedInput.checked = filterDraft.unsupportedMode === rules.UNSUPPORTED_MODE_HIDE;
+        renderGroups();
+      }
+      filterDraftDirty = view === "custom";
       updateFilterStateLabel();
       setStatus(t(errorMessageKey), true);
     } finally {
-      applyFilterButton.textContent = t("saveApply");
+      applyFilterButton.textContent = t("apply");
       endBusyOperation(operation);
     }
   }
@@ -780,24 +842,15 @@
     markFilterDraftChanged();
   });
 
-  document.getElementById("preset-chinese").addEventListener("click", () => {
-    applyPreset([["zh-hant", "zh-hans"]]);
-  });
-  document.getElementById("preset-chinese-english").addEventListener("click", () => {
-    applyPreset([["zh-hant", "zh-hans"], ["en"]]);
-  });
-  document.getElementById("preset-simplified-english").addEventListener("click", () => {
-    applyPreset([["zh-hans"], ["en"]]);
-  });
-  document.getElementById("preset-traditional-english").addEventListener("click", () => {
-    applyPreset([["zh-hant"], ["en"]]);
-  });
-  document.getElementById("preset-chinese-thai").addEventListener("click", () => {
-    applyPreset([["zh-hant", "zh-hans"], ["th"]]);
+  presets.forEach(([, , groups], index) => {
+    presetButtons[index].addEventListener("click", () => {
+      applyPreset(groups);
+      if (view === "library") void saveFilter("saveFailed");
+    });
   });
 
-  applyFilterButton.addEventListener("click", () => {
-    saveFilter("saveFailed");
+  applyFilterButton.addEventListener("click", async () => {
+    if (await saveFilter("saveFailed")) showView("library");
   });
 
   filterEnabledInput.addEventListener("change", () => {
@@ -808,11 +861,11 @@
     saveFilter("toggleFailed");
   });
 
-  hideUnsupportedInput.addEventListener("change", () => {
-    if (initialized) {
-      markFilterDraftChanged();
-    }
-  });
+  for (const input of [hideUnsupportedInput, markUnsupported]) {
+    input.addEventListener("change", () => {
+      if (initialized) void saveFilter("saveFailed");
+    });
+  }
 
   uiLanguageSelect.addEventListener("change", async () => {
     if (!initialized) {
@@ -943,24 +996,77 @@
     }
   });
 
-  openPlayerPanelButton.addEventListener("click", async () => {
+  async function openPlayerPanel(section) {
     try {
       const tab = await getActiveTab();
       if (!tab?.id || !config.isNetflixUrl(tab.url || "") || !/^\/watch\/\d+/.test(new URL(tab.url).pathname)) {
         setStatus(t("openWatchFirst"), true);
         return;
       }
-      await chrome.tabs.sendMessage(tab.id, { type: "NCH_OPEN_PLAYER_PANEL" });
+      await chrome.tabs.sendMessage(tab.id, { type: "NCH_OPEN_PLAYER_PANEL", section });
       window.close();
     } catch (_error) {
       setStatus(t("refreshWatchFirst"), true);
     }
-  });
+  }
+  openPlayerPanelButton.addEventListener("click", () => openPlayerPanel("file"));
+  document.getElementById("style-button").addEventListener("click", () => openPlayerPanel("style"));
 
   openOfficialCatalogButton.addEventListener("click", () => {
     openNetflixUrl(config.getFilterUrl(preferredLanguage)).catch(() => {
       setStatus(t("officialCatalogFailed"), true);
     });
+  });
+
+  const languagePickers = [
+    ["primarySubtitleLanguage", document.getElementById("primary-language"), "netflixDefault"],
+    ["secondarySubtitleLanguage", document.getElementById("secondary-language"), "stateOff"]
+  ];
+  const pair = {};
+  function renderPair() {
+    for (const [key, select, emptyLabel] of languagePickers) {
+      select.replaceChildren();
+      addOption(select, "", t(emptyLabel));
+      const codes = new Set([...languageList.map(language => language.code), ...(translationState?.available || []).map(track => track.language).filter(Boolean), ...(pair[key] ? [pair[key]] : [])]);
+      for (const code of codes) addOption(select, code, languageLabel(code));
+      select.value = pair[key] || "";
+      select.disabled = !initialized;
+    }
+  }
+  for (const [key, select] of languagePickers) {
+    select.addEventListener("change", async () => {
+      const value = select.value;
+      select.disabled = true;
+      try {
+        await chrome.storage.sync.set({ [key]: value });
+        pair[key] = value;
+        setSubtitleChoices({ source: translationSource.value });
+        renderTranslationState();
+        if (playbackTab) void inspectPlayer(false);
+      } catch { select.value = pair[key] || ""; setStatus(t("saveFailed"), true); }
+      finally { select.disabled = false; }
+    });
+  }
+  chrome.storage.onChanged?.addListener((changes, area) => {
+    if (area !== "sync") return;
+    if (languagePickers.some(([key]) => key in changes)) {
+      for (const [key] of languagePickers) if (key in changes) pair[key] = changes[key].newValue || "";
+      renderPair();
+      setSubtitleChoices({ source: translationSource.value });
+      renderTranslationState();
+    }
+  });
+
+  const serviceForm = document.getElementById("service-token-form");
+  serviceForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    const field = document.getElementById("service-token");
+    try {
+      if (field.value.trim()) await chrome.storage.session.set({ subtitleServiceToken: field.value.trim() });
+      else await chrome.storage.session.remove("subtitleServiceToken");
+      field.value = "";
+      setStatus(t("serviceSaved"));
+    } catch { setStatus(t("saveFailed"), true); }
   });
 
   const storageDefaults = {
@@ -971,11 +1077,13 @@
 
   function finishInitialization(settings, loadFailed = false) {
     uiLanguage = uiI18n.normalizeUiLanguage(settings.uiLanguage);
-    setSubtitleChoices({ source: settings.translationSource, target: settings.translationTarget });
+    for (const [key] of languagePickers) pair[key] = settings[key] || "";
+    setSubtitleChoices({ source: settings.translationSource });
     uiLanguageSelect.value = uiLanguage;
     applyStaticTranslations();
     preferredLanguage = settings.preferredLanguage;
     filterDraft = rules.normalizeFilter(settings.cardFilter);
+    savedFilter = rules.normalizeFilter(filterDraft);
     filterEnabledInput.checked = filterDraft.enabled;
     filterDraftDirty = false;
     updateFilterStateLabel();
@@ -988,6 +1096,7 @@
       preferredInput.checked = true;
     }
     initialized = !loadFailed;
+    renderPair();
     renderGroups();
     syncControlStates();
 
@@ -1006,10 +1115,8 @@
       }
       if (localizedFilterStatus(filterStatus)) {
         setStatus(localizedFilterStatus(filterStatus), filterStatus.phase === "error");
-      } else if (filterDraft.enabled) {
-        setStatus(t("filterEnabledInitial"));
       } else {
-        setStatus(t("filterDisabledInitial"));
+        status.hidden = true;
       }
     });
   }

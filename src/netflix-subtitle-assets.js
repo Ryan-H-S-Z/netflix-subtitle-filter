@@ -425,7 +425,16 @@
     finally { if (secondaryLoads.get(video) === work) secondaryLoads.delete(video); }
   }
 
-  const api = Object.freeze({ load, describe, parseFile, loadSecondary });
+  async function setPrimary(video, watchId, track) {
+    const win = video?.ownerDocument?.defaultView;
+    if (!win || !video.isConnected || !video.readyState) return false;
+    const result = await playerAssets(win, String(watchId), null, {
+      command: { action: "primary", language: track.language, trackId: track.id }
+    });
+    return result?.selection?.status === "applied";
+  }
+
+  const api = Object.freeze({ load, describe, parseFile, loadSecondary, setPrimary });
   if (typeof module === "object" && module.exports) module.exports = api;
   root.NetflixSubtitleAssets = api;
 })(globalThis);

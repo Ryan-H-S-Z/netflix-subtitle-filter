@@ -8,7 +8,8 @@ const config = require("../src/config.js");
 const assets = require("../src/netflix-subtitle-assets.js");
 const playerCode = readFileSync(require.resolve("../src/player-translation.js"), "utf8");
 
-function mountPlayer() {
+function mountPlayer(tracks = []) {
+  const primaryChoices = [];
   const fields = new Map();
   const inventory = [];
   const jobs = [];
@@ -31,14 +32,17 @@ function mountPlayer() {
       update(options) { jobs.push(options); return { status: "off", text: "" }; }
     }) },
     NetflixSecondarySubtitleMenu: { create: () => ({ update() {} }) },
-    NetflixSubtitleAssets: { async describe(video) { inventory.push(video); return { tracks: [] }; } }
+    NetflixSubtitleAssets: {
+      async describe(video) { inventory.push(video); return { tracks }; },
+      async setPrimary(video, watchId, track) { primaryChoices.push([watchId, track.id]); return true; }
+    }
   };
   vm.runInNewContext(playerCode, scope);
-  const id = "83094092";
+  let id = "83094092";
   const player = scope.NetflixSubtitlePlayerTranslation.mount({
     shadow: { getElementById: field, appendChild() {} }, getVideoId: () => id, saveSettings: async () => {}
   });
-  return { player, id, panel, jobs, inventory };
+  return { player, id, panel, jobs, inventory, primaryChoices, nextEpisode(next) { id = next; } };
 }
 
 test("an idle watch tab does not probe Netflix inventory; opening the subtitle picker requests it after metadata", () => {
@@ -76,4 +80,27 @@ test("asset acquisition cannot issue player or temporary track commands for a vi
   assert.deepEqual(await assets.describe(video, "1"), {});
   assert.equal(await assets.loadSecondary(video, { watchId: "1", language: "en" }), null);
   assert.equal(bridgeCalls, 0);
+});
+
+test("saved language pair applies once per episode with the popup closed", async () => {
+  const tracks = [{language:"en", id:"first"}, {language:"th", id:"second"}];
+  const fixture = mountPlayer(tracks);
+  const { player, jobs, primaryChoices } = fixture;
+  const video = { readyState: 1, closest: () => ({querySelector: () => null}) };
+  const preferences = { ...config.DEFAULT_SETTINGS, primarySubtitleLanguage:"en", secondarySubtitleLanguage:"th" };
+  player.setSettings(preferences);
+  for (const episode of [fixture.id, "83094093"]) {
+    fixture.nextEpisode(episode);
+    for (let tick = 0; tick < 4; tick++) {
+      player.update(video, episode);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.equal(jobs.at(-1).kind, "official");
+    assert.equal(jobs.at(-1).trackId, "second");
+    assert.equal(jobs.at(-1).enabled, true);
+  }
+  assert.deepEqual(primaryChoices, [[fixture.id, "first"], ["83094093", "first"]]);
+  player.setSettings({...preferences, secondarySubtitleLanguage:""});
+  player.update(video, "83094093");
+  assert.equal(jobs.at(-1).enabled, false);
 });

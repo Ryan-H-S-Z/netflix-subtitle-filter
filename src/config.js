@@ -66,6 +66,8 @@
     subtitleBottom: 12,
     subtitleOffset: 0,
     subtitleBackground: true,
+    primarySubtitleLanguage: "",
+    secondarySubtitleLanguage: "",
     translationSource: "original",
     translationMode: "whole",
     translationTarget: "zh-hans",

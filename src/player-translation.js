@@ -8,10 +8,11 @@
     bulk_loading: "正在读取整条官方字幕…",
     bulk_unavailable: "暂未取得完整文本字幕。可重新加载影片页后再试，或选择其他原字幕。",
     bulk_invalid: "此字幕轨超过整轨翻译支持的大小。",
-    bulk_progress: "正在分批预译，已译字幕随播放显示",
+    bulk_progress: "正在读取缓存或生成整轨字幕",
     bulk_ready: "整轨翻译已就绪",
     official_ready: "Netflix 官方第二字幕已就绪",
-    no_key: "请先在扩展弹窗保存 OpenAI API 密钥，然后重新开启翻译。",
+    cancelled: "已取消生成字幕。",
+    no_key: "请配置字幕服务凭证和服务端密钥，或在弹窗中保存自己的 OpenAI Key。",
     permission: "请在扩展弹窗重新保存密钥，并允许访问 OpenAI。",
     auth: "OpenAI 拒绝了密钥，请在扩展弹窗更换密钥后重新开启翻译。",
     busy: "其他翻译请求正在进行，请稍后点击重试。",
@@ -99,6 +100,10 @@
     let metadataRequest = null;
     let metadata = {};
     let metadataRetry = 0;
+    let primaryApplied = "";
+    let primaryPending = null;
+    let primaryRetry = 0;
+    let secondaryApplied = "";
 
 
     function readPlayerMetadata(video, watchId, requested) {
@@ -107,6 +112,9 @@
         metadataRequest = null;
         metadataWatch = watchId;
         metadataVideo = video;
+        primaryApplied = secondaryApplied = "";
+        primaryPending = null;
+        primaryRetry = 0;
         metadata = {};
         metadataRetry = 0;
         pickerSignature = "";
@@ -329,6 +337,20 @@
       });
     }
 
+    async function translateTrack(track, stillActive) {
+      const lookup = await chrome.runtime.sendMessage({type:"NCH_TRACK_LOOKUP", track});
+      if (!lookup?.missing) return lookup;
+      if (!stillActive() || String(getVideoId()) !== track.watchId) return {ok:false,error:"cancelled"};
+      const lang = settingsSnapshot.uiLanguage || "en";
+      const own = lookup.payer === "personal";
+      const question = lang === "zh-hans"
+        ? (own ? "没有缓存。使用你的 OpenAI Key 翻译整轨？译文保存在本机。" : "没有缓存。将原字幕发送到字幕服务器，使用服务额度翻译并共享译文？")
+        : lang === "zh-hant" ? (own ? "沒有快取。使用你的 OpenAI Key 翻譯整軌並儲存在本機？" : "沒有快取。將原字幕傳到伺服器，使用服務額度翻譯並共享譯文？")
+        : (own ? "No cached subtitles. Translate with your OpenAI key and save on this device?" : "No cached subtitles. Send this source track to the subtitle service, use its quota and share the translation?");
+      if (!window.confirm(question)) return {ok:false,error:"cancelled"};
+      return chrome.runtime.sendMessage({type:"NCH_TRACK_GENERATE",track,payer:lookup.payer});
+    }
+
     function present(result) {
       displayed = result;
       const progress = result.total ? `（${result.done}/${result.total} 条）` : "";
@@ -338,7 +360,7 @@
       render();
     }
     const bulk = root.NetflixSubtitlePretranslation.createController({
-      loadFile: (video, options) => root.NetflixSubtitleAssets.loadSecondary(video, options), translate
+      loadFile: (video, options) => root.NetflixSubtitleAssets.loadSecondary(video, options), translate, translateTrack
     });
     window.addEventListener("nch-subtitle-asset-ready", bulk.noteAsset);
 
@@ -363,6 +385,55 @@
       render();
     }
 
+    function applyPair(video, watchId, details) {
+      if (!video?.readyState || !watchId) return;
+      const tracks = details.tracks || [];
+      const primary = settingsSnapshot.primarySubtitleLanguage || "";
+      if (!primary) primaryApplied = "";
+      const first = primary && config.matchOfficialLanguage(tracks, primary);
+      if (first && primaryApplied !== primary && !primaryPending && Date.now() >= primaryRetry) {
+        const request = root.NetflixSubtitleAssets.setPrimary(video, watchId, first);
+        primaryPending = request;
+        request.then(applied => {
+          if (primaryPending === request && applied) primaryApplied = primary;
+        }).catch(() => {}).finally(() => {
+          if (primaryPending === request) {
+            primaryPending = null;
+            primaryRetry = Date.now() + 1500;
+          }
+        });
+      }
+      const language = settingsSnapshot.secondarySubtitleLanguage || "";
+      if (!language) {
+        if (secondaryApplied) activate("off", "", "", "");
+        secondaryApplied = "";
+        return;
+      }
+      if (!tracks.length || primaryPending) return;
+      const selected = enabledFor === watchId && activeKind === "official"
+        && tracks.find(track => track.id === activeTrackId && track.language === language);
+      const official = selected || config.matchOfficialLanguage(tracks, language);
+      const kind = official ? "official" : "ai";
+      if (!official && !Object.hasOwn(config.LANGUAGES, language)) return;
+      const signature = JSON.stringify([language, kind, official?.id, settingsSnapshot.translationSource]);
+      if (signature === secondaryApplied) return;
+      secondaryApplied = signature;
+      activate(kind, official?.language || language, official?.id, settingsSnapshot.translationSource || "original");
+    }
+
+    function activate(kind, language, trackId, original) {
+      enabledFor = kind === "off" ? null : getVideoId();
+      activeKind = kind;
+      activeTarget = language || activeTarget;
+      activeTrackId = kind === "official" ? trackId || "" : "";
+      activeSource = kind === "ai" ? original : "current";
+      stop.hidden = !enabledFor;
+      if (enabledFor) {
+        selectOption(kind, activeTarget, activeTrackId);
+        if (kind === "ai") source.value = activeSource;
+      }
+    }
+
     function update(video, watchId) {
       if (enabledFor && enabledFor !== watchId) {
         commandRevision++;
@@ -372,7 +443,9 @@
         setSettings(settingsSnapshot);
       }
       currentVideo = video;
-      const details = readPlayerMetadata(video, watchId, !panel.hidden);
+      const wantsPair = settingsSnapshot.primarySubtitleLanguage || settingsSnapshot.secondarySubtitleLanguage;
+      const details = readPlayerMetadata(video, watchId, !panel.hidden || Boolean(wantsPair));
+      applyPair(video, watchId, details);
       if (Date.now() >= nextMenuCheck) {
         nativeMenu.update();
         nextMenuCheck = Date.now() + 350;
@@ -418,10 +491,12 @@
         || (!["original", "current", "en", "th"].includes(original) && !available.some(item => item.language === original)))) {
         return { ok: false, error: "invalid" };
       }
-      if (kind !== "off") {
-        const preferences = { translationTarget: requested, translationMode: "whole" };
+      {
+        const preferences = { secondarySubtitleLanguage: kind === "off" ? "" : requested };
+        if (kind !== "off") Object.assign(preferences, { translationTarget: requested, translationMode: "whole" });
         if (kind === "ai") preferences.translationSource = original;
         try { await saveSettings(preferences); } catch { return { ok: false, error: "preferences" }; }
+        if (revision === commandRevision) settingsSnapshot = { ...settingsSnapshot, ...preferences };
       }
       if (getVideoId() !== watchId) return { ok: false, error: "not_watch" };
       if (revision !== commandRevision) return getState();
@@ -430,16 +505,8 @@
         bulk.update({ video: currentVideo, watchId, enabled: false, kind: activeKind, source: activeSource,
           target: activeTarget, trackId: activeTrackId });
       }
-      enabledFor = kind === "off" ? null : watchId;
-      activeKind = kind;
-      activeTarget = requested || activeTarget;
-      activeTrackId = official && kind === "official" ? official.id || "" : "";
-      activeSource = kind === "ai" ? original : "current";
-      stop.hidden = !enabledFor;
-      if (enabledFor) {
-        selectOption(kind, activeTarget, activeTrackId);
-        if (kind === "ai") source.value = activeSource;
-      }
+      secondaryApplied = kind === "off" ? "" : JSON.stringify([requested, kind, official?.id, settingsSnapshot.translationSource]);
+      activate(kind, requested, official?.id, original);
       update(metadataWatch === watchId ? currentVideo : null, watchId);
       nativeMenu.update();
       return getState();

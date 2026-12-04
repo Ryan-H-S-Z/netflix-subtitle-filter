@@ -127,7 +127,7 @@ function watchTab(url = "https://www.netflix.com/watch/12345") {
     url, messages: [],
     state: { ok: true, watchId: "12345", enabled: false, kind: "off", source: "original", target: "zh-hans",
       inventoryReady: true, available: [{ language: "en", id: "en-1", label: "English" }], status: "off" },
-    settings: { uiLanguage: "en" }
+    settings: { uiLanguage: "en", secondarySubtitleLanguage: "th" }
   };
   browser.tabs = {
     query: async () => [{ id: 1, url: browser.url }],
@@ -152,7 +152,8 @@ test("opening the popup only reads state; starting applies the chosen preference
   const popup = await openPopup(new Map([[keyName, "test-session-key"]]), true, browser);
   const el = popup.element;
   assert.deepEqual(browser.messages, [{ type: "NCH_GET_TRANSLATION_STATE" }]);
-  assert.equal(el("translation-card").open, true);
+  assert.equal(el("player-view").hidden, false);
+  assert.equal(el("library-view").hidden, true);
   assert.equal(el("translation-target").options.some(o => o.value === "ai:th" && o.textContent === "Thai"), true);
   assert.equal(el("translation-mode"), undefined);
   el("translation-source").value = "en";
@@ -193,8 +194,8 @@ test("Stop wins over an older status read and remains available after the key is
   await polling;
   assert.equal(action.hidden, true);
   assert.equal(browser.messages.at(-1).kind, "off");
-  assert.equal(popup.element("translation-action").disabled, true);
-  assert.equal(popup.element("translation-run-status").textContent, "Save your OpenAI API key to start.");
+  assert.equal(popup.element("translation-action").disabled, false);
+  assert.match(popup.element("translation-run-status").textContent, /cached subtitles/);
 });
 
 test("non-playback tabs and changed titles never receive a translation start", async () => {
@@ -211,18 +212,19 @@ test("non-playback tabs and changed titles never receive a translation start", a
   assert.match(popup.element("translation-run-status").textContent, /title changed/);
 });
 
-test("starting rechecks session key presence without reading the key into a tab message", async () => {
+test("clearing a personal key still allows cache lookup without sending a key to a tab", async () => {
   const store = new Map([[keyName, "test-session-key"]]);
   const browser = watchTab();
   const popup = await openPopup(store, true, browser);
   store.delete(keyName);
   await popup.element("translation-action").listeners.click();
-  assert.equal(browser.messages.length, 1);
-  assert.equal(popup.element("translation-action").disabled, true);
+  assert.equal(browser.messages.at(-1).type, "NCH_SET_TRANSLATION");
+  assert.ok(browser.messages.every(m => !Object.hasOwn(m, keyName)));
 });
 
 test("a Netflix track loads with no key and preserves the chosen caption variant", async () => {
   const browser = watchTab();
+  browser.settings.secondarySubtitleLanguage = "en";
   browser.state.available.push({ language: "en", id: "en-cc", label: "English [CC]" });
   const popup = await openPopup(new Map(), false, browser);
   const target = popup.element("translation-target");
@@ -231,6 +233,8 @@ test("a Netflix track loads with no key and preserves the chosen caption variant
   assert.equal(action.disabled, false);
   assert.equal(popup.element("translation-key-settings").hidden, true);
   assert.ok(!target.options.some(o => o.value === "ai:en"));
+  assert.equal(target.hidden, false);
+  assert.ok(!target.options.some(o => o.value === "ai:th"));
   target.value = target.options.find(o => o.textContent === "English [CC]").value;
   target.listeners.change();
   await action.listeners.click();
@@ -249,12 +253,12 @@ test("an official track published after the popup opens takes priority over a pa
   const target = popup.element("translation-target");
   target.value = "ai:th";
   target.listeners.change();
-  assert.equal(popup.element("translation-action").textContent, "Start AI translation");
+  assert.equal(popup.element("translation-action").textContent, "Load or generate subtitles");
   browser.state.available.push({ language: "th", id: "th-main", label: "ไทย" });
   await popup.element("translation-action").listeners.click();
   assert.ok(browser.messages.every(m => m.type === "NCH_GET_TRANSLATION_STATE"));
   assert.equal(popup.element("translation-action").textContent, "Load Netflix subtitles");
-  assert.equal(popup.element("translation-ai-hint").hidden, true);
+  assert.equal(popup.element("translation-target").hidden, true);
   await popup.element("translation-action").listeners.click();
   assert.equal(browser.messages.at(-1).kind, "official");
 });
@@ -277,6 +281,7 @@ test("a late first inventory offers a free track when no key is stored", async (
 
 test("available official Chinese variants and AI targets retain their script distinctions", async () => {
   const browser = watchTab();
+  browser.settings.secondarySubtitleLanguage = "zh-hans";
   browser.state.available = [{ language: "zh-TW", id: "zh-trad", label: "繁體中文" }];
   const popup = await openPopup(new Map([[keyName, "local-test-key"]]), true, browser);
   const choices = popup.element("translation-target").options.map(o => o.value);
@@ -287,6 +292,7 @@ test("available official Chinese variants and AI targets retain their script dis
 
 test("bitmap-only official subtitles can be displayed but are not offered as AI text sources", async () => {
   const browser = watchTab();
+  browser.settings.secondarySubtitleLanguage = "en";
   browser.state.available = [{ language: "en", id: "bitmap", label: "English", isImageBased: true }];
   const popup = await openPopup(new Map(), false, browser);
   assert.ok(popup.element("translation-target").options.some(o => o.textContent === "English"));
@@ -296,6 +302,7 @@ test("bitmap-only official subtitles can be displayed but are not offered as AI 
 test("losing the selected official track never silently changes the next click into an AI job", async () => {
   const browser = watchTab();
   browser.state.inventoryReady = false;
+  browser.settings.secondarySubtitleLanguage = "en";
   browser.state.target = "en";
   const popup = await openPopup(new Map([[keyName, "local-test-key"]]), true, browser);
   assert.equal(popup.element("translation-action").textContent, "Load Netflix subtitles");
@@ -303,4 +310,13 @@ test("losing the selected official track never silently changes the next click i
   await popup.poll();
   assert.equal(popup.element("translation-target").value, "");
   assert.equal(popup.element("translation-action").disabled, true);
+});
+
+test("with second subtitles off the title panel offers no duplicate language or generation action", async () => {
+  const browser = watchTab();
+  browser.settings.secondarySubtitleLanguage = "";
+  const popup = await openPopup(new Map(), true, browser);
+  for (const id of ["translation-target", "track-variant-label", "translation-source", "translation-action"]) {
+    assert.equal(popup.element(id).hidden, true, id);
+  }
 });
