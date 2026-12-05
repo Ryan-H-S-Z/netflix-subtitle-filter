@@ -1,7 +1,8 @@
 // The browser and the service must derive identical filenames and timestamps.
 (function install(root) {
   "use strict";
-  const version = "v1";
+  const version = "v2";
+  const maxCuesPerBatch = 100;
   const encoder = new TextEncoder();
   const lang = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i;
   function validate(track) {
@@ -34,38 +35,94 @@
       return (i + 1) + "\n" + stamp(start) + " --> " + stamp(end) + "\n" + text;
     }).join("\n\n") + "\n";
   }
-  async function generate(track, request) {
+  async function generate(track, request, concurrency = 1, report = () => {}, progress = {}) {
     validate(track);
-    const cues = track.rows.map((row, i) => ({ id: i + 1, text: row[2] }));
-    const output = new Array(cues.length);
+    const allCues = track.rows.map((row, i) => ({ id: i + 1, text: row[2] }));
+    const output = progress.saved ?? new Array(allCues.length).fill(null);
+    if (!Array.isArray(output) || output.length !== allCues.length ||
+      output.some(text => text !== null && (typeof text !== "string" || !text.trim()))) throw Error("invalid_checkpoint");
+    const cues = allCues.filter(cue => output[cue.id - 1] === null);
+    if (cues.length < allCues.length) report("job_resume", { saved: allCues.length - cues.length, remaining: cues.length });
     const estimate = cue => 14 + Math.ceil(encoder.encode(cue.text).length * 1.4);
-    async function batch(items, repair = false) {
-      const response = await request(items, track);
-      if (response.status === "incomplete" && response.incomplete_details?.reason === "max_output_tokens" && items.length > 1) {
+    let failure;
+    let sequence = 0;
+    async function batch(items, purpose = "translate") {
+      if (failure) throw failure;
+      const batchId = ++sequence;
+      const started = Date.now();
+      const log = (event, fields = {}) => report(event, { batchId, ms: Date.now() - started, ...fields });
+      log("batch_start", { purpose, count: items.length, first: items[0].id, last: items.at(-1).id });
+      let remaining;
+      let split = false;
+      let stage = "upstream";
+      try {
+        const response = await request(items, track, log);
+        stage = "validation";
+        split = response.status === "incomplete" && response.incomplete_details?.reason === "max_output_tokens" && items.length > 1;
+        if (!split) {
+          if (response.status !== "completed") throw Error("model_incomplete");
+          const part = response.output?.flatMap(x => x.type === "message" ? x.content : []).find(x => x.type === "output_text");
+          if (!part) throw Error("missing_output_text");
+          const result = JSON.parse(part.text).translations;
+          if (!Array.isArray(result)) throw Error("invalid_translations");
+          remaining = new Set(items.map(c => c.id));
+          for (const item of result) {
+            if (!remaining.delete(item?.id)) throw Error("unexpected_cue_id");
+          }
+          for (const item of result) {
+            if (item.source === allCues[item.id - 1].text && typeof item.text === "string" && item.text.trim()) {
+              output[item.id - 1] = item.text;
+            } else remaining.add(item.id);
+          }
+          if (remaining.size < items.length && progress.save) {
+            stage = "checkpoint";
+            await progress.save(output);
+            stage = "validation";
+          }
+          if (remaining.size && purpose === "repair" && items.length === 1) throw Error("missing_cue_ids");
+        }
+        log("batch_end", { outcome: split ? "split" : remaining.size ? "repair" : "ok", missing: remaining?.size });
+      } catch (error) {
+        const known = ["api","rate_limit","daily_limit","model_incomplete","missing_output_text","invalid_translations","unexpected_cue_id","empty_translation","missing_cue_ids"];
+        const reason = known.includes(error.message) ? error.message : error.name === "SyntaxError" ? "invalid_json"
+          : error.name === "TimeoutError" ? "timeout" : stage === "upstream" ? "request_failed" : "invalid_response";
+        log("batch_failed", { stage, reason });
+        throw error;
+      }
+      if (split) {
         const middle = Math.ceil(items.length / 2);
-        await batch(items.slice(0, middle)); await batch(items.slice(middle)); return;
-      }
-      if (response.status !== "completed") throw Error("api");
-      const part = response.output?.flatMap(x => x.type === "message" ? x.content : []).find(x => x.type === "output_text");
-      const result = JSON.parse(part?.text || "{}").translations;
-      if (!Array.isArray(result)) throw Error("api");
-      const pending = new Set(items.map(c => c.id));
-      for (const item of result) {
-        if (!pending.delete(item.id) || typeof item.text !== "string" || !item.text.trim()) throw Error("api");
-        output[item.id - 1] = item.text;
-      }
-      if (pending.size) {
-        if (repair) throw Error("api");
-        await batch(items.filter(c => pending.has(c.id)), true);
+        await batch(items.slice(0, middle), "split");
+        await batch(items.slice(middle), "split");
+      } else if (remaining.size) {
+        const missing = items.filter(c => remaining.has(c.id));
+        const limit = purpose === "repair" ? Math.ceil(items.length / 2) : 32;
+        for (let i = 0; i < missing.length; i += limit) {
+          await batch(missing.slice(i, i + limit), "repair");
+        }
       }
     }
+    const batches = [];
     let start = 0, size = 0;
     for (let i = 0; i < cues.length; i++) {
       const cost = estimate(cues[i]);
-      if (i > start && size + cost > 29000) { await batch(cues.slice(start, i)); start = i; size = 0; }
+      if (i > start && (i - start >= maxCuesPerBatch || size + cost > 16000)) {
+        batches.push(cues.slice(start, i));
+        start = i;
+        size = 0;
+      }
       size += cost;
     }
-    await batch(cues.slice(start));
+    if (start < cues.length) batches.push(cues.slice(start));
+    let next = 0;
+    async function worker() {
+      while (!failure && next < batches.length) {
+        const items = batches[next++];
+        try { await batch(items); }
+        catch (error) { failure = error; }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(concurrency, batches.length) }, worker));
+    if (failure) throw failure;
     return vtt(track, output);
   }
   const api = { filename, generate, validate, vtt };

@@ -10,7 +10,7 @@ const {handler} = require("../server/service.cjs");
 const parser = require("../src/subtitle-parser.js");
 const track = {watchId:"123",source:"en",target:"th",rows:[[100,3000,"Hello"],[3100,4000,"Goodbye"]]};
 const modelResult = cues => ({status:"completed",output:[{type:"message",content:[{type:"output_text",
-  text:JSON.stringify({translations:cues.slice().reverse().map(c => ({id:c.id,text:"แปล " + c.text}))})}]}]});
+  text:JSON.stringify({translations:cues.slice().reverse().map(c => ({id:c.id,source:c.text,text:"แปล " + (c.translation ?? c.text)}))})}]}]});
 test("filenames isolate episode, language, timeline and text revisions",async () => {
   const key = await files.filename(track);
   assert.equal(await files.filename({...track,title:"alternate display name"}),key);
@@ -27,11 +27,11 @@ test("whole track preserves cue order and repairs only missing IDs",async () => 
   assert.deepEqual(parser.parseSubtitles(result,"x.vtt").cues.map(c=>[c.start,c.end,c.text]),
     [[0.1,3,"แปล Hello"],[3.1,4,"แปล Goodbye"]]);
 });
-test("a truncated full response splits, a complete track longer than 80 cues costs one request",async()=>{
+test("a truncated response splits and long tracks use bounded batches",async()=>{
   const long = {...track,rows:Array.from({length:150},(_,i)=>[i*2000,i*2000+1000,"Hello"])};
   let calls=0;
   await files.generate(long,async cues=>{calls++;return modelResult(cues)});
-  assert.equal(calls,1);
+  assert.equal(calls,2);
   await files.generate(track,async cues=>cues.length===2 ? {status:"incomplete",incomplete_details:{reason:"max_output_tokens"}} : modelResult(cues));
 });
 test("HTTP miss, unauthorized generation, concurrent deduplication and persisted hit",async t=>{
@@ -73,4 +73,94 @@ test("extension worker validates the timeline and reuses remote files offline",a
   for(let i=0;i<2;i++)assert.deepEqual(structuredClone(await context.NetflixTrackService(msg,sender)),{ok:true,translations:["A","B"]});
   assert.equal(urls.length,1);
   assert.equal((await context.NetflixTrackService({...msg,track:{...track,watchId:"999"}},sender)).error,"permission");
+});
+
+test("long tracks run two batches concurrently and preserve timestamps and cue order", async () => {
+  const rows = Array.from({length: 250}, (_, i) => [i * 2000, i * 2000 + 1000, "text ".repeat(100)]);
+  let active = 0, peak = 0;
+  const result = await files.generate({...track, rows}, async cues => {
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setTimeout(resolve, cues[0].id === 1 ? 15 : 1));
+    active--;
+    return modelResult(cues.map(cue => ({...cue, translation: String(cue.id)})));
+  }, 2);
+  assert.equal(peak, 2);
+  const parsed = parser.parseSubtitles(result, "track.vtt").cues;
+  assert.deepEqual(parsed.map(c => [c.start * 1000, c.end * 1000, c.text]),
+    rows.map(([start, end], i) => [start, end, "แปล " + (i + 1)]));
+});
+
+test("batch diagnostics distinguish validation failure without recording dialogue", async () => {
+  const events = [];
+  await assert.rejects(files.generate(track, async () => modelResult([{id: 99, text: "sensitive dialogue"}]), 2,
+    (event, fields) => events.push({event, ...fields})), /unexpected_cue_id/);
+  assert.deepEqual(events.map(e => e.event), ["batch_start","batch_failed"]);
+  assert.equal(events[1].batchId, events[0].batchId);
+  assert.equal(events[1].reason, "unexpected_cue_id");
+  assert.equal(events[1].stage, "validation");
+  assert.doesNotMatch(JSON.stringify(events), /Hello|Goodbye|sensitive dialogue/);
+});
+
+test("a new service resumes a failed translation from disk and repairs in small batches", async t => {
+  const cache = await fs.mkdtemp(path.join(os.tmpdir(), "subtitle-resume-"));
+  t.after(() => fs.rm(cache, { recursive: true, force: true }));
+  const rows = Array.from({ length: 100 }, (_, i) => [i * 1000, i * 1000 + 999, "cue " + i]);
+  const input = { ...track, rows };
+  const name = await files.filename(input);
+  async function submit(model) {
+    const server = http.createServer(await handler({ cache, token: "test" }, model));
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const url = "http://127.0.0.1:" + server.address().port + "/netflix-subtitles/v1/" + name;
+      return await (await fetch(url, { method: "POST", body: JSON.stringify(input),
+        headers: { authorization: "Bearer test" } })).text();
+    } finally { await new Promise(resolve => server.close(resolve)); }
+  }
+  const sizes = [];
+  await assert.rejects(submit(async cues => {
+    sizes.push(cues.length);
+    if (sizes.length === 1) return modelResult(cues.slice(0, 20));
+    if (sizes.length === 2) return modelResult(cues.slice(0, 16));
+    if (sizes.length === 3) return modelResult(cues);
+    throw Error("api");
+  }));
+  assert.deepEqual(sizes, [100, 32, 16, 32]);
+  const called = [];
+  const vtt = await submit(async cues => {
+    called.push(...cues.map(cue => cue.id));
+    return modelResult(cues);
+  });
+  assert.deepEqual(called, Array.from({ length: 48 }, (_, i) => i + 53));
+  assert.equal(vtt, files.vtt(input, rows.map(row => "แปล " + row[2])));
+  await assert.rejects(fs.access(path.join(cache, name + ".partial.json")), { code: "ENOENT" });
+});
+
+test("saves valid siblings and requests only blank translations again", async () => {
+  const calls = [], snapshots = [];
+  await files.generate(track, async cues => {
+    calls.push(cues.map(c => c.id));
+    const response = modelResult(cues);
+    const part = response.output[0].content[0];
+    if (calls.length === 1) {
+      const data = JSON.parse(part.text);
+      data.translations[0].text = " ";
+      part.text = JSON.stringify(data);
+    }
+    return response;
+  }, 1, () => {}, {save: rows => snapshots.push([...rows])});
+  assert.deepEqual(calls, [[1, 2], [2]]);
+  assert.equal(snapshots[0][1], null);
+  assert.ok(snapshots[0][0]);
+});
+
+test("keeps a shared timestamp and repairs shifted source text even when every ID is present", async () => {
+  const input = {...track, rows: [[100, 200, "A"], [100, 200, "B"], [300, 400, "C"]]};
+  const calls = [];
+  const result = await files.generate(input, async cues => {
+    calls.push(cues.map(c => c.id));
+    return modelResult(calls.length === 1 ? cues.map(c => ({...c, text: c.id === 2 ? "C" : c.text})) : cues);
+  });
+  assert.deepEqual(calls, [[1, 2, 3], [2]]);
+  assert.equal(result, files.vtt(input, ["แปล A", "แปล B", "แปล C"]));
+  assert.match(await files.filename(input), /\.v2\.vtt$/);
 });

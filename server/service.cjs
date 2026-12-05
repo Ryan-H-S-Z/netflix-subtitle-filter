@@ -6,7 +6,7 @@ const { timingSafeEqual, randomUUID } = require("node:crypto");
 const files = require("../src/track-file.js");
 require("../src/translation-api.js");
 const prefix = "/netflix-subtitles/v1/";
-const filenamePattern = /^\d{1,20}\.[a-f0-9]{64}\.[a-z0-9-]{2,32}\.v1\.vtt$/;
+const filenamePattern = /^\d{1,20}\.[a-f0-9]{64}\.[a-z0-9-]{2,32}\.v[12]\.vtt$/;
 function same(a, b) {
   const left = Buffer.from(a), right = Buffer.from(b);
   return left.length === right.length && timingSafeEqual(left, right);
@@ -14,14 +14,22 @@ function same(a, b) {
 async function handler(config, requestModel) {
   await fs.mkdir(config.cache, { recursive: true });
   const jobs = new Map();
+  const logFile = path.join(config.cache, "translation-events.jsonl");
+  let logQueue = Promise.resolve();
+  function record(event, fields = {}) {
+    const line = JSON.stringify({ at: new Date().toISOString(), event, ...fields }) + "\n";
+    logQueue = logQueue.then(() => fs.appendFile(logFile, line)).catch(() => console.error("Subtitle diagnostic write failed"));
+    return logQueue;
+  }
+  await record("service_ready");
   let quota = { date: "", calls: 0 };
   const ledger = path.join(config.cache, "usage.json");
   try { quota = JSON.parse(await fs.readFile(ledger)); } catch (e) { if (e.code !== "ENOENT") throw e; }
   let quotaWrite = Promise.resolve();
-  async function request(cues, track) {
+  async function request(cues, track, log) {
     const today = new Date().toISOString().slice(0, 10);
     if (quota.date !== today) quota = { date: today, calls: 0 };
-    if (quota.calls >= (config.dailyCalls || 30)) throw Error("rate_limit");
+    if (quota.calls >= (config.dailyCalls || 30)) throw Error("daily_limit");
     quota.calls++;
     const snapshot = JSON.stringify(quota);
     quotaWrite = quotaWrite.then(async () => {
@@ -34,8 +42,12 @@ async function handler(config, requestModel) {
       method: "POST", headers: { Authorization: "Bearer " + config.apiKey, "Content-Type": "application/json" },
       body: JSON.stringify(globalThis.NetflixSubtitleTranslationApi.wholeRequest(cues, track)), signal: AbortSignal.timeout(240000)
     });
+    log("api_headers", { httpStatus: response.status });
     if (!response.ok) throw Error(response.status === 429 ? "rate_limit" : "api");
-    return response.json();
+    const body = await response.json();
+    log("api_body", { status: ["completed", "failed", "incomplete"].includes(body.status) ? body.status : "unknown",
+      outputTokens: Number(body.usage?.output_tokens) || 0 });
+    return body;
   }
   return async (req, res) => {
     const error = (code, message) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify({error:message})); };
@@ -59,20 +71,56 @@ async function handler(config, requestModel) {
         chunks.push(chunk);
       }
       const track = JSON.parse(Buffer.concat(chunks).toString());
-      if (await files.filename(track) !== name) return error(400,"invalid");
+      const currentName = await files.filename(track);
+      const legacy = name.endsWith(".v1.vtt");
+      if ((legacy ? currentName.replace(/\.v2\.vtt$/, ".v1.vtt") : currentName) !== name) return error(400,"invalid");
       let done;
       try { done = await fs.readFile(dest, "utf8"); } catch (e) { if(e.code !== "ENOENT") throw e; }
       if (done) { res.writeHead(200,{"Content-Type":"text/vtt"}); res.end(done); return; }
       if (!jobs.has(name)) {
         if (jobs.size >= 2) return error(429,"busy");
-        jobs.set(name, files.generate(track,request).then(async vtt => {
+        const jobId = randomUUID();
+        const started = Date.now();
+        const log = (event, fields) => record(event, { jobId, ...fields });
+        log("job_start", { cues: track.rows.length, target: track.target });
+        let stage = "translation";
+        const partial = dest + (legacy ? ".aligned.partial.json" : ".partial.json");
+        let pendingWrite = Promise.resolve();
+        function save(output) {
+          const snapshot = JSON.stringify(output);
+          pendingWrite = pendingWrite.then(async () => {
+            await fs.writeFile(partial + ".tmp", snapshot);
+            await fs.rename(partial + ".tmp", partial);
+          });
+          return pendingWrite;
+        }
+        async function translate() {
+          let saved;
+          try { saved = JSON.parse(await fs.readFile(partial, "utf8")); }
+          catch (error) { if (error.code !== "ENOENT") throw error; }
+          return files.generate(track, request, 2, log, { saved, save });
+        }
+        const result = translate().then(async vtt => {
+          stage = "cache_write";
           const temp = dest + "." + randomUUID() + ".tmp";
-          await fs.writeFile(temp,vtt); await fs.rename(temp,dest); return vtt;
-        }).finally(() => jobs.delete(name)));
+          await fs.writeFile(temp, vtt);
+          await fs.rename(temp, dest);
+          await fs.rm(partial, { force: true }).catch(() => log("checkpoint_cleanup_failed"));
+          await log("job_complete", { ms: Date.now() - started, bytes: Buffer.byteLength(vtt) });
+          return vtt;
+        }).catch(async error => {
+          await log("job_failed", { stage, ms: Date.now() - started });
+          throw error;
+        }).finally(() => jobs.delete(name));
+        jobs.set(name, { jobId, result });
       }
+      const { jobId, result } = jobs.get(name);
+      res.once("close", () => {
+        if (!res.writableFinished) record("client_disconnected", { jobId });
+      });
       // Send headers immediately so the extension worker can await a long generation.
       res.writeHead(200, { "Content-Type": "text/vtt; charset=utf-8" }); res.flushHeaders();
-      res.end(await jobs.get(name));
+      res.end(await result);
     } catch (e) {
       if (res.headersSent) { res.destroy(); return; }
       if (e.code === "ENOENT") return error(404,"not_found");

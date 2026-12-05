@@ -118,6 +118,10 @@
   function wholeRequest(cues, track) {
     const body = translationRequest({ texts: [], target: track.target, title: track.title, sourceLanguage: track.source });
     body.input = JSON.stringify({ title: track.title, sourceLanguage: track.source, targetLanguage: track.target, cues });
+    const item = body.text.format.schema.properties.translations.items;
+    item.properties.source = { type: "string" };
+    item.required = ["id", "source", "text"];
+    body.instructions += "\nFor each cue, copy its text verbatim into source, then translate only that exact source into text. Never move, omit, repeat, or merge dialogue across cue boundaries. Even a sentence fragment gets its own translation.";
     body.max_output_tokens = 32768;
     body.stream = false;
     return body;
