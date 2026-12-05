@@ -587,3 +587,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   );
   return true;
 });
+
+chrome.runtime.onConnect?.addListener(port => {
+  if (port.name !== "nch-track-generation") return;
+  let connected = true;
+  port.onDisconnect.addListener(() => { connected = false; });
+  const send = message => { if (connected) { try { port.postMessage(message); } catch { connected = false; } } };
+  const begin = async message => {
+    port.onMessage.removeListener(begin);
+    if (message?.type !== "NCH_TRACK_GENERATE") { port.disconnect(); return; }
+    const result = await globalThis.NetflixTrackService(message, port.sender, entries => send({ entries }));
+    send({ result });
+  };
+  port.onMessage.addListener(begin);
+});

@@ -43,6 +43,8 @@
       output.some(text => text !== null && (typeof text !== "string" || !text.trim()))) throw Error("invalid_checkpoint");
     const cues = allCues.filter(cue => output[cue.id - 1] === null);
     if (cues.length < allCues.length) report("job_resume", { saved: allCues.length - cues.length, remaining: cues.length });
+    const publish = progress.publish;
+    if (publish && progress.saved) publish(allCues.filter(c => output[c.id - 1] !== null).map(c => [c.id, output[c.id - 1]]));
     const estimate = cue => 14 + Math.ceil(encoder.encode(cue.text).length * 1.4);
     let failure;
     let sequence = 0;
@@ -79,6 +81,7 @@
             await progress.save(output);
             stage = "validation";
           }
+          if (publish) publish(items.filter(c => !remaining.has(c.id)).map(c => [c.id, output[c.id - 1]]));
           if (remaining.size && purpose === "repair" && items.length === 1) throw Error("missing_cue_ids");
         }
         log("batch_end", { outcome: split ? "split" : remaining.size ? "repair" : "ok", missing: remaining?.size });
@@ -101,28 +104,44 @@
         }
       }
     }
-    const batches = [];
-    let start = 0, size = 0;
-    for (let i = 0; i < cues.length; i++) {
-      const cost = estimate(cues[i]);
-      if (i > start && (i - start >= maxCuesPerBatch || size + cost > 16000)) {
-        batches.push(cues.slice(start, i));
-        start = i;
-        size = 0;
+    async function runGroup(cues) {
+      const batches = [];
+      let start = 0, size = 0;
+      for (let i = 0; i < cues.length; i++) {
+        const cost = estimate(cues[i]);
+        if (i > start && (i - start >= maxCuesPerBatch || size + cost > 16000)) {
+          batches.push(cues.slice(start, i));
+          start = i;
+          size = 0;
+        }
+        size += cost;
       }
-      size += cost;
-    }
-    if (start < cues.length) batches.push(cues.slice(start));
-    let next = 0;
-    async function worker() {
-      while (!failure && next < batches.length) {
-        const items = batches[next++];
-        try { await batch(items); }
-        catch (error) { failure = error; }
+      if (start < cues.length) batches.push(cues.slice(start));
+      let next = 0;
+      async function worker() {
+        while (!failure && next < batches.length) {
+          const items = batches[next++];
+          try { await batch(items); }
+          catch (error) { failure = error; }
+        }
       }
+      await Promise.all(Array.from({ length: Math.min(concurrency, batches.length) }, worker));
+      if (failure) throw failure;
     }
-    await Promise.all(Array.from({ length: Math.min(concurrency, batches.length) }, worker));
-    if (failure) throw failure;
+    const at = progress.playheadMs;
+    if (Number.isSafeInteger(at) && at >= 0) {
+      const upcoming = [], preceding = [], rest = [];
+      for (const cue of cues) {
+        const [start, end] = track.rows[cue.id - 1];
+        if (end > at && start <= at + 300000) upcoming.push(cue);
+        else if (end > at - 300000 && end <= at) preceding.push(cue);
+        else rest.push(cue);
+      }
+      // Keep the two sides in separate batches so playback can start with the current dialogue.
+      await runGroup(upcoming);
+      await runGroup(preceding);
+      await runGroup(rest);
+    } else await runGroup(cues);
     return vtt(track, output);
   }
   const api = { filename, generate, validate, vtt };

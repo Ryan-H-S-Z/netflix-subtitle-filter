@@ -53,6 +53,7 @@
       state.imageTrack = imageTrack;
       state.language = fileLanguage;
       state.done = 0;
+      state.fileComplete = false;
       state.error = "";
       if (state.kind === "ai") {
         state.queue = { remaining: [{ start: 0, end: rows.length }], retry: [], pending: 0, availableAt: 0 };
@@ -159,17 +160,26 @@
         const result = await translateTrack({
           watchId: String(state.watchId), source: state.language || "und", target: state.target,
           title: (state.title || "").slice(0, 180),
+          playheadMs: Math.max(0, Math.round((state.video.currentTime || 0) * 1000)),
           rows: state.rows.map(row => {
             const start = Math.round(row.start * 1000);
             return [start, Math.max(start + 1, Math.round(row.end * 1000)), row.text];
           })
-        }, () => active && job === state && state.queue === queue);
+        }, () => active && job === state && state.queue === queue, entries => {
+          if (!active || job !== state || state.queue !== queue) return;
+          for (const [id, text] of entries) {
+            const row = state.rows[id - 1];
+            if (!row.translation) state.done++;
+            row.translation = text;
+          }
+        });
         if (job !== state || state.queue !== queue) return;
         if (!result?.ok || result.translations?.length !== state.rows.length) {
           state.error = result?.error || "api"; return;
         }
         state.rows.forEach((row, i) => { row.translation = result.translations[i]; });
         state.done = state.rows.length;
+        state.fileComplete = true;
       } catch { if (state.queue === queue) state.error = "network"; }
       finally { queue.pending = 0; }
     }
@@ -177,7 +187,7 @@
     function schedule(state) {
       if (state !== job || !active || !state.queue || state.recheckSource || state.video.seeking) return;
       if (translateTrack) {
-        if (!state.error && !state.queue.pending && state.done < state.rows.length) void fetchTrack(state);
+        if (!state.error && !state.queue.pending && state.rows.length && !state.fileComplete) void fetchTrack(state);
         return;
       }
       while (inFlight < MAX_PARALLEL_BATCHES && !state.error && now() >= state.queue.availableAt) {
@@ -249,7 +259,7 @@
       if (job && (job.watchId !== watchId || (video && job.video !== video) || (enabled && (job.kind !== kind
         || job.source !== source || job.target !== target || job.trackId !== trackId)))) {
         if (job.kind === "ai" && job.source !== "current" && job.watchId === watchId && job.video === video
-          && job.rows.length && job.done === job.rows.length) finishedAI = job;
+          && job.rows.length && (translateTrack ? job.fileComplete : job.done === job.rows.length)) finishedAI = job;
         retire();
       }
       if (!enabled || !video || !watchId) {
@@ -289,7 +299,7 @@
       probe(job);
       const total = job.recheckSource ? 0 : job.rows.length;
       schedule(job);
-      const complete = total > 0 && (official || job.done === total);
+      const complete = total > 0 && (official || (translateTrack ? job.fileComplete : job.done === total));
       let status = "bulk_loading";
       if (job.error) status = job.error;
       else if (complete) status = official ? "official_ready" : "bulk_ready";

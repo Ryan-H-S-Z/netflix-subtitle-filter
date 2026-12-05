@@ -164,3 +164,73 @@ test("keeps a shared timestamp and repairs shifted source text even when every I
   assert.equal(result, files.vtt(input, ["แปล A", "แปล B", "แปล C"]));
   assert.match(await files.filename(input), /\.v2\.vtt$/);
 });
+
+test("streams the playback window before the rest and shares the final chronological file", async t => {
+  const cache = await fs.mkdtemp(path.join(os.tmpdir(), "subtitle-window-"));
+  const input = {...track, playheadMs: 900000, rows: [0, 620000, 900000, 1199000, 1400000].map((ms, i) => [ms, ms + 1000, String(i)])};
+  const calls = [];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const server = http.createServer(await handler({cache, token: "test"}, async cues => {
+    calls.push(cues.map(c => c.id));
+    if (cues[0].id === 2) await gate;
+    return modelResult(cues);
+  }));
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => { release(); server.closeAllConnections(); await new Promise(r => server.close(r)); await fs.rm(cache, {recursive:true,force:true}); });
+  const name = await files.filename(input);
+  assert.equal(name, await files.filename({...input, playheadMs: 0}));
+  const url = "http://127.0.0.1:" + server.address().port + "/netflix-subtitles/v1/" + name;
+  const post = {method:"POST", headers:{Accept:"application/x-ndjson", Authorization:"Bearer test"}, body:JSON.stringify(input)};
+  const first = await fetch(url, post);
+  const reader = first.body.getReader();
+  let received = "";
+  try {
+    while (!received.includes("\n")) received += Buffer.from((await reader.read()).value).toString();
+    assert.deepEqual(JSON.parse(received.trim()).entries.map(e=>e[0]), [3, 4]);
+    assert.equal((await fetch(url)).status, 404);
+    const second = await fetch(url, post);
+    release();
+    const events = (await second.text()).trim().split("\n").map(line => JSON.parse(line));
+    assert.deepEqual(events[0].entries.map(e=>e[0]), [3, 4]);
+    const vtt = files.vtt(input, input.rows.map(row => "แปล " + row[2]));
+    assert.equal(events.at(-1).vtt, vtt);
+    assert.equal(await (await fetch(url)).text(), vtt);
+    assert.deepEqual(calls, [[3,4],[2],[1,5]]);
+  } finally { release(); await reader.cancel(); }
+});
+
+test("worker decodes split UTF-8 progress frames before caching the complete VTT",async()=>{
+  const vm = require("node:vm");
+  const cache = new Map();
+  let stream, release;
+  const first = new Promise(resolve => { release = resolve; });
+  const context = vm.createContext({
+    URL, crypto, AbortSignal, TextEncoder, TextDecoder, setInterval, clearInterval,
+    chrome:{runtime:{id:"ext"},storage:{
+      session:{get:async()=>({subtitleServiceToken:"test"})},
+      local:{get:async()=>({}),set:async values=>Object.entries(values).forEach(([k,v])=>cache.set(k,v))}
+    }},
+    fetch:async (url, options)=>{
+      assert.equal(options.headers.Accept, "application/x-ndjson");
+      return new Response(new ReadableStream({start(controller){stream=controller;}}),
+        {headers:{"Content-Type":"application/x-ndjson"}});
+    }
+  });
+  for (const name of ["config","subtitle-parser","translation-api","track-file","track-service"])
+    vm.runInContext(await fs.readFile(require.resolve("../src/"+name+".js"),"utf8"),context);
+  const url="https://www.netflix.com/watch/123";
+  const sender={id:"ext",frameId:0,url,tab:{id:1,url}};
+  const result=context.NetflixTrackService({type:"NCH_TRACK_GENERATE",track,payer:"service"},sender,release);
+  while (!stream) await new Promise(resolve=>setImmediate(resolve));
+  const data=Buffer.from(JSON.stringify({entries:[[1,"你好"]]})+"\n");
+  const offset=data.indexOf(Buffer.from("你"))+1;
+  stream.enqueue(data.subarray(0,offset));
+  stream.enqueue(data.subarray(offset));
+  assert.deepEqual(structuredClone(await first),[[1,"你好"]]);
+  assert.equal(cache.size,0);
+  stream.enqueue(Buffer.from(JSON.stringify({vtt:files.vtt(track,["你好","再见"])})+"\n"));
+  stream.close();
+  assert.deepEqual(structuredClone(await result),{ok:true,translations:["你好","再见"]});
+  assert.equal(cache.size,1);
+});

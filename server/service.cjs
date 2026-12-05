@@ -85,6 +85,13 @@ async function handler(config, requestModel) {
         log("job_start", { cues: track.rows.length, target: track.target });
         let stage = "translation";
         const partial = dest + (legacy ? ".aligned.partial.json" : ".partial.json");
+        const listeners = new Set();
+        const ready = [];
+        function publish(entries) {
+          if (!entries.length) return;
+          for (const entry of entries) ready.push(entry);
+          for (const notify of listeners) notify(entries);
+        }
         let pendingWrite = Promise.resolve();
         function save(output) {
           const snapshot = JSON.stringify(output);
@@ -98,7 +105,7 @@ async function handler(config, requestModel) {
           let saved;
           try { saved = JSON.parse(await fs.readFile(partial, "utf8")); }
           catch (error) { if (error.code !== "ENOENT") throw error; }
-          return files.generate(track, request, 2, log, { saved, save });
+          return files.generate(track, request, 2, log, { saved, save, publish, playheadMs: track.playheadMs });
         }
         const result = translate().then(async vtt => {
           stage = "cache_write";
@@ -112,12 +119,31 @@ async function handler(config, requestModel) {
           await log("job_failed", { stage, ms: Date.now() - started });
           throw error;
         }).finally(() => jobs.delete(name));
-        jobs.set(name, { jobId, result });
+        jobs.set(name, { jobId, result, listeners, ready });
       }
-      const { jobId, result } = jobs.get(name);
+      const { jobId, result, listeners, ready } = jobs.get(name);
       res.once("close", () => {
         if (!res.writableFinished) record("client_disconnected", { jobId });
       });
+      if (req.headers.accept === "application/x-ndjson") {
+        res.writeHead(200, { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
+        res.flushHeaders();
+        const send = event => {
+          if (res.destroyed) return;
+          if (res.writableLength > 8000000) { res.destroy(); return; }
+          res.write(JSON.stringify(event) + "\n");
+        };
+        const notify = entries => send({ entries });
+        listeners.add(notify);
+        if (ready.length) notify(ready);
+        const heartbeat = setInterval(() => send({}), 15000);
+        const detach = () => { clearInterval(heartbeat); listeners.delete(notify); };
+        res.once("close", detach);
+        try { send({ vtt: await result }); }
+        catch (e) { send({ error: ["daily_limit", "rate_limit"].includes(e.message) ? e.message : "api" }); }
+        finally { detach(); res.end(); }
+        return;
+      }
       // Send headers immediately so the extension worker can await a long generation.
       res.writeHead(200, { "Content-Type": "text/vtt; charset=utf-8" }); res.flushHeaders();
       res.end(await result);

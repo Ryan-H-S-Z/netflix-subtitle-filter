@@ -19,7 +19,7 @@
   const messages = Object.freeze({
     "zh-hans": Object.freeze({
       documentTitle: "Netflix Subtitle Filter",
-      trackLookupHint: "查找缓存；未命中时确认后生成。",
+      trackLookupHint: "查找缓存；未命中时自动生成。",
       serviceTokenMissing: "请在插件设置中填写服务访问令牌，然后重新加载字幕。",
       serviceTokenInvalid: "服务访问令牌无效，请在设置中重新填写。",
       serviceKeyMissing: "字幕服务器尚未配置 OpenAI Key，请联系管理员。",
@@ -113,6 +113,7 @@
       translationOfficialLoaded: "已加载 Netflix 官方字幕。",
       translationCheckingTracks: "正在读取本片的 Netflix 官方字幕列表…",
       translationInactive: "可开始翻译所选字幕轨。",
+      translationDailyLimit: "字幕服务器已达到每日翻译次数上限。",
       translationNeedKey: "未命中缓存。请检查服务令牌、服务端 Key，或使用个人 Key。",
       translationWaiting: "正在等待原字幕。",
       translationFinding: "正在查找所选字幕轨…",
@@ -220,7 +221,7 @@
     }),
     "zh-hant": Object.freeze({
       documentTitle: "Netflix Subtitle Filter",
-      trackLookupHint: "查找快取；未命中時確認後產生。",
+      trackLookupHint: "查找快取；未命中時自動產生。",
       serviceTokenMissing: "請在擴充功能設定中填入服務存取權杖，再重新載入字幕。",
       serviceTokenInvalid: "服務存取權杖無效，請在設定中重新填寫。",
       serviceKeyMissing: "字幕伺服器尚未設定 OpenAI 金鑰，請聯絡管理員。",
@@ -314,6 +315,7 @@
       translationOfficialLoaded: "已載入 Netflix 官方字幕。",
       translationCheckingTracks: "正在讀取本片的 Netflix 官方字幕清單…",
       translationInactive: "可開始翻譯所選字幕軌。",
+      translationDailyLimit: "字幕伺服器已達每日翻譯次數上限。",
       translationNeedKey: "未命中快取。請檢查服務權杖、服務端金鑰，或使用個人金鑰。",
       translationWaiting: "正在等候原字幕。",
       translationFinding: "正在尋找所選字幕軌…",
@@ -421,7 +423,7 @@
     }),
     en: Object.freeze({
       documentTitle: "Netflix Subtitle Filter",
-      trackLookupHint: "Check for cached subtitles. Confirm generation on a miss.",
+      trackLookupHint: "Check for cached subtitles. Generate automatically on a miss.",
       serviceTokenMissing: "Enter the service access token in extension settings, then retry.",
       serviceTokenInvalid: "The service rejected this access token. Update it in settings.",
       serviceKeyMissing: "The subtitle server needs an OpenAI key. Contact its administrator.",
@@ -515,6 +517,7 @@
       translationOfficialLoaded: "Netflix subtitles are loaded.",
       translationCheckingTracks: "Checking which Netflix subtitles this title offers…",
       translationInactive: "Ready to translate the selected track.",
+      translationDailyLimit: "The subtitle service has reached its daily translation limit.",
       translationNeedKey: "Cache miss. Check the service token and server key, or use a personal OpenAI key.",
       translationWaiting: "Waiting for source subtitles.",
       translationFinding: "Finding the selected subtitle track…",

@@ -19,6 +19,7 @@
     permission: "请在扩展弹窗重新保存密钥，并允许访问 OpenAI。",
     auth: "OpenAI 拒绝了密钥，请在扩展弹窗更换密钥后重新开启翻译。",
     busy: "其他翻译请求正在进行，请稍后点击重试。",
+    daily_limit: "字幕服务器已达到每日翻译次数上限。",
     rate_limit: "OpenAI 返回用量或频率限制，请检查 API 额度或稍后再试。",
     network: "暂时无法连接 OpenAI。",
     api: "OpenAI 暂时未能返回译文。",
@@ -343,18 +344,22 @@
       });
     }
 
-    async function translateTrack(track, stillActive) {
+    async function translateTrack(track, stillActive, onProgress) {
       const lookup = await chrome.runtime.sendMessage({type:"NCH_TRACK_LOOKUP", track});
       if (!lookup?.missing) return lookup;
       if (!stillActive() || String(getVideoId()) !== track.watchId) return {ok:false,error:"cancelled"};
-      const lang = settingsSnapshot.uiLanguage || "en";
-      const own = lookup.payer === "personal";
-      const question = lang === "zh-hans"
-        ? (own ? "没有缓存。使用你的 OpenAI Key 翻译整轨？译文保存在本机。" : "没有缓存。将原字幕发送到字幕服务器，使用服务额度翻译并共享译文？")
-        : lang === "zh-hant" ? (own ? "沒有快取。使用你的 OpenAI Key 翻譯整軌並儲存在本機？" : "沒有快取。將原字幕傳到伺服器，使用服務額度翻譯並共享譯文？")
-        : (own ? "No cached subtitles. Translate with your OpenAI key and save on this device?" : "No cached subtitles. Send this source track to the subtitle service, use its quota and share the translation?");
-      if (!window.confirm(question)) return {ok:false,error:"cancelled"};
-      return chrome.runtime.sendMessage({type:"NCH_TRACK_GENERATE",track,payer:lookup.payer});
+      const port = chrome.runtime.connect({ name: "nch-track-generation" });
+      return new Promise(resolve => {
+        port.onDisconnect.addListener(() => { void chrome.runtime.lastError; resolve({ok:false,error:"network"}); });
+        port.onMessage.addListener(message => {
+          if (!stillActive()) {
+            resolve({ok:false,error:"cancelled"}); port.disconnect(); return;
+          }
+          if (message.entries) onProgress(message.entries);
+          if (message.result) { resolve(message.result); port.disconnect(); }
+        });
+        port.postMessage({type:"NCH_TRACK_GENERATE", track, payer:lookup.payer});
+      });
     }
 
     function present(result) {

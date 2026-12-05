@@ -11,7 +11,7 @@
       Math.round(cue.start * 1000) === track.rows[i][0] && Math.round(cue.end * 1000) === track.rows[i][1])) throw Error("invalid");
     return { ok: true, translations: cues.map(cue => cue.text) };
   }
-  async function personal(key, track) {
+  async function personal(key, track, publish) {
     if (!await chrome.permissions.contains({ origins:["https://api.openai.com/*"] })) throw Error("permission");
     return files.generate(track, async cues => {
       const body = api.wholeRequest(cues, track);
@@ -24,9 +24,30 @@
       const result = await api.readStreamedResponse(response);
       if (!result) throw Error("api");
       return result;
-    });
+    }, 1, undefined, { playheadMs: track.playheadMs, publish });
   }
-  async function run(message, sender) {
+  async function readStream(response, publish) {
+    if (!response.headers.get("Content-Type")?.includes("application/x-ndjson")) return response.text();
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        buffer += decoder.decode(value, { stream: !done });
+        let end;
+        while ((end = buffer.indexOf("\n")) >= 0) {
+          const event = JSON.parse(buffer.slice(0, end));
+          buffer = buffer.slice(end + 1);
+          if (event.error) throw Error(event.error);
+          if (typeof event.vtt === "string") return event.vtt;
+          if (event.entries) publish(event.entries);
+        }
+        if (done) throw Error("network");
+      }
+    } finally { await reader.cancel().catch(() => {}); }
+  }
+  async function run(message, sender, onProgress) {
     const track = message.track;
     if (!api.isPlaybackSender(sender) || String(track?.watchId) !== new URL(sender.tab.url).pathname.split("/")[2]
       || !Object.hasOwn(root.NetflixSubtitleConfig.LANGUAGES, track.target)) throw Error("permission");
@@ -56,23 +77,41 @@
     if (payer !== "personal" && (payer !== "service" || !token)) throw Error("service_token_missing");
     const jobKey = payer + "/" + name;
     if (!jobs.has(jobKey)) {
+      const listeners = new Set();
+      const ready = new Map();
+      function publish(entries) {
+        if (!Array.isArray(entries)) throw Error("invalid");
+        for (const pair of entries) {
+          if (!Array.isArray(pair)) throw Error("invalid");
+          const [id, text] = pair;
+          if (!Number.isInteger(id) || id < 1 || id > track.rows.length || typeof text !== "string" || !text.trim()) throw Error("invalid");
+          ready.set(id, text);
+        }
+        for (const notify of listeners) notify(entries);
+      }
       const generate = async () => {
-        if (payer === "personal") return keep(await personal(key, track));
+        if (payer === "personal") return keep(await personal(key, track, publish));
         const response = await fetch(endpoint + name,{
-          method:"POST", headers:{Authorization:"Bearer " + token,"Content-Type":"application/json"},
-          body:JSON.stringify(track),credentials:"omit",redirect:"error",signal:AbortSignal.timeout(900000)
+          method:"POST", headers:{Accept:"application/x-ndjson", Authorization:"Bearer " + token,"Content-Type":"application/json"},
+          body:JSON.stringify(track),credentials:"omit",redirect:"error"
         });
         if (!response.ok) throw Error(({403:"service_token_invalid",429:"busy",503:"service_key_missing"})[response.status] || "api");
-        return keep(await response.text());
+        return keep(await readStream(response, publish));
       };
-      jobs.set(jobKey,generate().finally(() => jobs.delete(jobKey)));
+      jobs.set(jobKey,{ result: generate().finally(() => jobs.delete(jobKey)), listeners, ready });
     }
-    return jobs.get(jobKey);
+    const job = jobs.get(jobKey);
+    if (onProgress) {
+      job.listeners.add(onProgress);
+      if (job.ready.size) onProgress([...job.ready]);
+    }
+    try { return await job.result; }
+    finally { job.listeners.delete(onProgress); }
   }
-  root.NetflixTrackService = async (message,sender) => {
+  root.NetflixTrackService = async (message,sender,onProgress) => {
     const timer = setInterval(() => chrome.runtime.getPlatformInfo().catch(() => {}),20000);
-    try { return await run(message,sender); }
-    catch (e) { return {ok:false,error:["auth","invalid","permission","rate_limit","no_key","service_token_missing","service_token_invalid","service_key_missing","busy","api"].includes(e.message) ? e.message : "network"}; }
+    try { return await run(message,sender,onProgress); }
+    catch (e) { return {ok:false,error:["auth","invalid","permission","daily_limit","rate_limit","no_key","service_token_missing","service_token_invalid","service_key_missing","busy","api"].includes(e.message) ? e.message : "network"}; }
     finally { clearInterval(timer); }
   };
 })(globalThis);

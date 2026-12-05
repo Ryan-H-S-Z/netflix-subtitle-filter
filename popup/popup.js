@@ -419,7 +419,7 @@
     source_unsupported: "translationNoSource", source_unavailable: "translationNoSource",
     bulk_unavailable: "translationWholeUnavailable", bulk_invalid: "translationWholeUnavailable",
     bulk_ready: "translationComplete", bulk_buffered: "translationBuffered",
-    auth: "translationAuth", busy: "translationBusy", rate_limit: "translationRateLimit", network: "translationNetworkError",
+    auth: "translationAuth", busy: "translationBusy", rate_limit: "translationRateLimit", daily_limit: "translationDailyLimit", network: "translationNetworkError",
     service_token_missing: "serviceTokenMissing", service_token_invalid: "serviceTokenInvalid", service_key_missing: "serviceKeyMissing",
     cancelled: "stateOff", no_key: "translationNeedKey", permission: "translationPermissionDenied",
     api: "translationFailed", invalid: "translationFailed"
