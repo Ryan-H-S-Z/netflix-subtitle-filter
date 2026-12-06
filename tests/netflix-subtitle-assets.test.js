@@ -632,3 +632,23 @@ test("a rejected native restoration is retried against the exact original descri
   assert.equal(active, th);
   assert.equal(restorations, 2);
 });
+
+test("quality picker requests only an advertised resolution on the matching movie", async () => {
+  const calls = [];
+  const player = {
+    getMovieId: () => movieId,
+    getVideoTracks: () => [{trackId: "hd", height: 1080}, {trackId: "4ka", height: 2160, bitrate: 6000},
+      {trackId: "4kb", height: 2160, bitrate: 9000}],
+    setVideoTrack: (...args) => calls.push(args)
+  };
+  const {video} = setup({player});
+  video.readyState = 4;
+  const inventory = await assets.videoQuality(video, movieId);
+  assert.deepEqual(Array.from(inventory.heights), [2160, 1080]);
+  await assets.videoQuality(video, movieId, 720);
+  assert.equal(calls.length, 0);
+  assert.equal((await assets.videoQuality(video, movieId, 2160)).status, "requested");
+  assert.deepEqual(calls, [["4kb", true]]);
+  delete player.setVideoTrack;
+  assert.equal((await assets.videoQuality(video, movieId)).status, "unsupported");
+});

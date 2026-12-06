@@ -13,8 +13,10 @@ function mountPlayer(tracks = []) {
   const fields = new Map();
   const inventory = [];
   const jobs = [];
+  let activeText = "";
+  let anchorChecks = 0;
   const makeNode = () => ({
-    children: [], dataset: {}, selectedOptions: [], options: [], nextElementSibling: {}, style: { setProperty() {} },
+    children: [], dataset: {}, selectedOptions: [], options: [], nextElementSibling: {}, style: { setProperty() {} }, getBoundingClientRect: () => ({height: 24}),
     addEventListener() {}, append(...nodes) { this.children.push(...nodes); }, appendChild() {}, prepend() {},
     replaceChildren() { this.children.length = 0; }, add(option) { this.options.push(option); }, querySelector: field
   });
@@ -26,10 +28,11 @@ function mountPlayer(tracks = []) {
   panel.hidden = true;
   const scope = {
     document: { createElement: makeNode, title: "Fixture" }, window: { addEventListener() {} },
+    NetflixPlayerCaptions: { findAnchor() { anchorChecks++; return null; } },
     AbortController, Option: class { constructor() { this.dataset = {}; } },
     NetflixSubtitleConfig: config,
     NetflixSubtitlePretranslation: { createController: () => ({
-      update(options) { jobs.push(options); return { status: "off", text: "" }; }
+      update(options) { jobs.push(options); return { status: "off", text: activeText }; }
     }) },
     NetflixSecondarySubtitleMenu: { create: () => ({ update() {} }) },
     NetflixSubtitleAssets: {
@@ -42,7 +45,7 @@ function mountPlayer(tracks = []) {
   const player = scope.NetflixSubtitlePlayerTranslation.mount({
     shadow: { getElementById: field, appendChild() {} }, getVideoId: () => id, saveSettings: async () => {}
   });
-  return { player, id, panel, jobs, inventory, primaryChoices, nextEpisode(next) { id = next; } };
+  return { player, id, panel, jobs, inventory, primaryChoices, setText(text) { activeText = text; }, anchorChecks: () => anchorChecks, nextEpisode(next) { id = next; } };
 }
 
 test("an idle watch tab does not probe Netflix inventory; opening the subtitle picker requests it after metadata", () => {
@@ -103,4 +106,18 @@ test("saved language pair applies once per episode with the popup closed", async
   player.setSettings({...preferences, secondarySubtitleLanguage:""});
   player.update(video, "83094093");
   assert.equal(jobs.at(-1).enabled, false);
+});
+
+test("repeated ticks for the same dialogue reuse the layout and new dialogue updates immediately", async () => {
+  const fixture = mountPlayer();
+  const video = { readyState: 1, isConnected: true, closest: () => ({querySelector: () => null}),
+    getBoundingClientRect: () => ({left:0, right:1920, top:0, bottom:1080}) };
+  fixture.player.update(video,fixture.id);
+  await fixture.player.setFromPopup({watchId:fixture.id,kind:"ai",source:"en",target:"zh-hans"});
+  fixture.setText("First");
+  for (let i = 0; i < 6; i++) fixture.player.update(video,fixture.id);
+  assert.equal(fixture.anchorChecks(),1);
+  fixture.setText("Next");
+  fixture.player.update(video,fixture.id);
+  assert.equal(fixture.anchorChecks(),2);
 });

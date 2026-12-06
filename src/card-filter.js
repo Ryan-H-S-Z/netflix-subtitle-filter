@@ -592,6 +592,8 @@
       return;
     }
 
+    if (!nextRouteActive) return;
+
     const relevant = records.some((record) => {
       if (record.type === "attributes") {
         if (!(record.target instanceof Element)) {

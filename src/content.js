@@ -469,7 +469,7 @@
       state.nativeTrackSignature = signature;
     }
 
-    track.mode = "showing";
+    if (track.mode !== "showing") track.mode = "showing";
   }
 
   function syncFullscreenPresentation() {

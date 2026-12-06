@@ -625,6 +625,22 @@
       if (!/^[a-z0-9-]{8,64}$/i.test(id) || !watchId || watchId !== activeTitle()) return;
       let selection = { status: "unsupported" };
       try {
+        if (command.action === "quality") {
+          const player = playerTrack(watchId)?.player;
+          if (typeof player?.getVideoTracks === "function" && typeof player.setVideoTrack === "function") {
+            const tracks = player.getVideoTracks();
+            const variants = Array.isArray(tracks) ? tracks.filter(t => t && ["string", "number"].includes(typeof t.trackId)
+              && Number.isSafeInteger(t.height) && t.height > 0 && t.height <= 8640) : [];
+            const heights = [...new Set(variants.map(t => t.height))].sort((a, b) => b - a);
+            selection = { status: heights.length ? "available" : "unsupported", heights };
+            if (command.height && heights.includes(command.height)) {
+              const matches = variants.filter(t => t.height === command.height);
+              const best = matches.reduce((a, b) => (Number(b.bitrate) || 0) > (Number(a.bitrate) || 0) ? b : a);
+              const accepted = await player.setVideoTrack(best.trackId, true);
+              selection.status = accepted === false ? "unsupported" : "requested";
+            }
+          }
+        }
         if (command.action === "primary") {
           if (temporary) selection = { status: "busy" };
           else {

@@ -65,7 +65,12 @@
         <input type="range" id="nch-translate-height" min="-25" max="25" step="1"><output class="value" for="nch-translate-height"></output></div>
       <div class="row spread"><label for="nch-translate-size">第二字幕字号</label>
         <input type="range" id="nch-translate-size" min="16" max="72" step="1"><output class="value" for="nch-translate-size"></output></div>
-      <p class="translation-status" role="status"></p>`;
+      <p class="translation-status" role="status"></p>
+      <details id="nch-quality"><summary>播放清晰度</summary>
+        <div class="row spread"><label for="nch-quality-choice">本次播放</label><select id="nch-quality-choice"></select></div>
+        <p id="nch-quality-status" role="status"></p>
+        <a href="https://www.netflix.com/settings/playback" target="_blank" rel="noopener noreferrer">Netflix 播放设置</a>
+      </details>`;
     shadow.getElementById("watch-controls").prepend(controls);
     const start = controls.querySelector("#nch-translate-start");
     const stop = controls.querySelector("#nch-translate-stop");
@@ -113,8 +118,47 @@
     let secondaryApplied = "";
 
 
+    const quality = controls.querySelector("#nch-quality");
+    const qualityChoice = controls.querySelector("#nch-quality-choice");
+    const qualityStatus = controls.querySelector("#nch-quality-status");
+    let qualityRequest = 0;
+    let qualityApplied = 0;
+    let qualityNote = "";
+    function showQuality() {
+      if (!quality.open) return;
+      const dimensions = currentVideo?.videoWidth ? currentVideo.videoWidth + " × " + currentVideo.videoHeight : "读取中";
+      const message = "当前视频：" + dimensions + (qualityNote ? " · " + qualityNote : "");
+      if (qualityStatus.textContent !== message) qualityStatus.textContent = message;
+    }
+    async function queryQuality(height = 0) {
+      const video = currentVideo, watchId = getVideoId(), request = ++qualityRequest;
+      qualityChoice.disabled = true;
+      qualityNote = "读取可选清晰度中";
+      showQuality();
+      const result = await root.NetflixSubtitleAssets.videoQuality(video, watchId, height).catch(() => null);
+      if (request !== qualityRequest || video !== currentVideo || watchId !== getVideoId()) return;
+      const heights = (result?.heights || []).filter(h => Number.isSafeInteger(h) && h > 0 && h <= 8640);
+      if (result?.status === "requested") qualityApplied = height;
+      qualityChoice.replaceChildren(new Option(qualityApplied ? "自动（刷新播放页）" : "自动", "0"),
+        ...heights.map(h => new Option(h === 2160 ? "4K（2160p）" : h + "p", String(h))));
+      qualityChoice.value = String(qualityApplied);
+      qualityChoice.disabled = !heights.length && !qualityApplied;
+      qualityNote = !heights.length ? "播放器未提供可选清晰度" : height && result?.status !== "requested" ? "切换请求未被接受"
+        : qualityApplied ? "已请求 " + qualityApplied + "p" : "";
+      showQuality();
+    }
+    quality.addEventListener("toggle", () => { if (quality.open) void queryQuality(); });
+    qualityChoice.addEventListener("change", () => {
+      const targetHeight = Number(qualityChoice.value);
+      if (targetHeight) void queryQuality(targetHeight);
+      else if (qualityApplied) window.location.reload();
+    });
+
     function readPlayerMetadata(video, watchId, requested) {
       if (watchId !== metadataWatch || video !== metadataVideo) {
+        qualityApplied = 0;
+        qualityNote = "";
+        if (quality.open && video?.readyState) void queryQuality();
         metadataRequest?.abort();
         metadataRequest = null;
         metadataWatch = watchId;
@@ -245,7 +289,10 @@
       }
       if ((!text && !images) || !currentVideo?.isConnected) {
         if (!layer.hidden) layer.hidden = true;
-        clearNative();
+        if (active && currentVideo?.isConnected && document.fullscreenElement === currentVideo && nativeElement?.parentNode === currentVideo) {
+          if (nativeCue?.track === nativeElement.track) nativeElement.track.removeCue(nativeCue);
+          nativeCue = null;
+        } else clearNative();
         return;
       }
 
@@ -362,13 +409,31 @@
       });
     }
 
+    let nextLayoutCheck = 0;
+    let lastFullscreen = null;
+    let lastVideo = null;
     function present(result) {
+      const now = Date.now();
+      const sameImages = (displayed.images?.length || 0) === (result.images?.length || 0)
+        && (!result.images?.length || result.images.every((row, i) => row === displayed.images[i]));
+      const fullscreen = document.fullscreenElement;
+      const paint = result.text !== displayed.text || !sameImages || displayed.imageTrack !== result.imageTrack
+        || currentVideo !== lastVideo || fullscreen !== lastFullscreen || (fullscreen && fullscreen === currentVideo)
+        || now >= nextLayoutCheck;
+      lastVideo = currentVideo;
+      lastFullscreen = fullscreen;
+      if (!paint) result.anchor = displayed.anchor;
       displayed = result;
       const progress = result.total ? `（${result.done}/${result.total} 条）` : "";
       const batches = result.status === "bulk_progress" && result.inFlight ? ` · ${result.inFlight} 批处理中` : "";
       const message = (assetReasons[result.reason] || messages[result.reason] || messages[result.status] || messages.api) + progress + batches;
       if (status.textContent !== message) status.textContent = message;
-      render();
+      if (paint) {
+        nextLayoutCheck = now + 600;
+        if (currentVideo && (result.text || result.images?.length) && fullscreen !== currentVideo)
+          displayed.anchor = root.NetflixPlayerCaptions.findAnchor(currentVideo, side.value);
+        render();
+      }
     }
     const bulk = root.NetflixSubtitlePretranslation.createController({
       loadFile: (video, options) => root.NetflixSubtitleAssets.loadSecondary(video, options), getDialogue: root.NetflixSubtitleAssets.dialogueEvidence, translate, translateTrack
@@ -454,6 +519,7 @@
         setSettings(settingsSnapshot);
       }
       currentVideo = video;
+      showQuality();
       const wantsPair = settingsSnapshot.primarySubtitleLanguage || settingsSnapshot.secondarySubtitleLanguage;
       const details = readPlayerMetadata(video, watchId, !panel.hidden || Boolean(wantsPair));
       applyPair(video, watchId, details);
@@ -466,7 +532,6 @@
       const readyVideo = video?.readyState > 0 ? video : null;
       const result = bulk.update({ video: readyVideo, watchId, source: activeSource, target: activeTarget, kind: activeKind,
         trackId: activeTrackId, enabled: Boolean(enabledFor), title: enabledFor && readyVideo ? details.title || readTitle(video, watchId) : "" });
-      if (result.text || result.images?.length) result.anchor = root.NetflixPlayerCaptions.findAnchor(video, side.value);
       present(enabledFor && !readyVideo ? { status: "waiting", text: "" } : result);
     }
 

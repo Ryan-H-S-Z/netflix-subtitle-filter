@@ -479,7 +479,15 @@
     return result?.selection?.status === "applied";
   }
 
-  const api = Object.freeze({ load, describe, parseFile, loadSecondary, setPrimary, dialogueEvidence });
+  async function videoQuality(video, watchId, height = 0) {
+    if (!video?.isConnected || !video.readyState) return null;
+    const result = await playerAssets(video.ownerDocument.defaultView, String(watchId), null, {
+      command: { action: "quality", height }
+    });
+    return result?.selection || null;
+  }
+
+  const api = Object.freeze({ videoQuality, load, describe, parseFile, loadSecondary, setPrimary, dialogueEvidence });
   if (typeof module === "object" && module.exports) module.exports = api;
   root.NetflixSubtitleAssets = api;
 })(globalThis);
