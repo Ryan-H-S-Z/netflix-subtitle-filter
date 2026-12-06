@@ -105,6 +105,7 @@
     let activeSource = defaults.translationSource;
     let pickerSignature = "";
     let nextMenuCheck = 0;
+    let menuCheckUntil = 0;
     let settingsSnapshot = defaults;
     let commandRevision = 0;
     let metadataWatch = null;
@@ -124,10 +125,17 @@
     let qualityRequest = 0;
     let qualityApplied = 0;
     let qualityNote = "";
+    let nextQualitySample = 0;
+    let frameStats = "";
     function showQuality() {
-      if (!quality.open) return;
+      if (!quality.open || panel.hidden) return;
+      if (Date.now() >= nextQualitySample) {
+        nextQualitySample = Date.now() + 1000;
+        const frames = currentVideo?.getVideoPlaybackQuality?.();
+        frameStats = frames?.totalVideoFrames ? ` · 累计丢帧 ${frames.droppedVideoFrames}/${frames.totalVideoFrames}` : "";
+      }
       const dimensions = currentVideo?.videoWidth ? currentVideo.videoWidth + " × " + currentVideo.videoHeight : "读取中";
-      const message = "当前视频：" + dimensions + (qualityNote ? " · " + qualityNote : "");
+      const message = "当前视频：" + dimensions + frameStats + (qualityNote ? " · " + qualityNote : "");
       if (qualityStatus.textContent !== message) qualityStatus.textContent = message;
     }
     async function queryQuality(height = 0) {
@@ -156,11 +164,14 @@
 
     function readPlayerMetadata(video, watchId, requested) {
       if (watchId !== metadataWatch || video !== metadataVideo) {
+        nextQualitySample = 0;
+        frameStats = "";
         qualityApplied = 0;
         qualityNote = "";
         if (quality.open && video?.readyState) void queryQuality();
         metadataRequest?.abort();
         metadataRequest = null;
+        menuCheckUntil = Date.now() + 2000;
         metadataWatch = watchId;
         metadataVideo = video;
         primaryApplied = secondaryApplied = "";
@@ -238,10 +249,10 @@
       if (nativeCue && nativeCue.track !== nativeElement.track) nativeCue = null;
       if (!nativeCue || nativeCue.text !== literal || t < nativeCue.startTime || t >= nativeCue.endTime) {
         if (nativeCue) nativeElement.track.removeCue(nativeCue);
-        nativeCue = new VTTCue(t, t + 1, literal);
+        nativeCue = new VTTCue(t, displayed.nextCueTime > t && Number.isFinite(displayed.nextCueTime) ? displayed.nextCueTime : t + 1, literal);
         nativeCue.snapToLines = false;
         nativeElement.track.addCue(nativeCue);
-      } else if (nativeCue.endTime < t + 0.5) {
+      } else if (!Number.isFinite(displayed.nextCueTime) && nativeCue.endTime < t + 0.5) {
         nativeCue.endTime = t + 1;
       }
       const nextLine = Math.min(96, Math.max(0, line));
@@ -318,19 +329,20 @@
         layer.hidden = true;
         return;
       }
-      if (images) showImages(displayed.imageTrack, images, width);
-      else if (caption.textContent !== text) caption.textContent = text;
-      layer.style.left = (left + width * 0.04) + "px";
-      layer.style.width = (width * 0.92) + "px";
-      layer.hidden = false;
-      const labelHeight = layer.getBoundingClientRect().height;
       const anchor = displayed.anchor?.isConnected ? displayed.anchor.getBoundingClientRect() : null;
       const hasAnchor = anchor && anchor.height > 0 && anchor.height < frameHeight / 2
         && anchor.bottom > top && anchor.top < bottom;
       const anchorTop = hasAnchor ? anchor.top : bottom - frameHeight * 0.12;
       const anchorBottom = hasAnchor ? anchor.bottom : bottom - frameHeight * 0.07;
-      const y = (above ? anchorTop - labelHeight - 5 : anchorBottom + 5) - frameHeight * offset / 100;
-      layer.style.top = Math.max(top, Math.min(bottom - labelHeight, y)) + "px";
+      const y = (above ? anchorTop - 5 : anchorBottom + 5) - frameHeight * offset / 100;
+      if (images) showImages(displayed.imageTrack, images, width);
+      else if (caption.textContent !== text) caption.textContent = text;
+      layer.style.left = (left + width * 0.04) + "px";
+      layer.style.width = (width * 0.92) + "px";
+      layer.hidden = false;
+      layer.style.top = y + "px";
+      // Percentages in translateY refer to the caption's own height, including wrapped lines.
+      layer.style.transform = `translateY(clamp(${top - y}px, ${above ? "-100%" : "0px"}, calc(${bottom - y}px - 100%)))`;
     }
 
     function optionDetails() {
@@ -521,9 +533,11 @@
       currentVideo = video;
       showQuality();
       const wantsPair = settingsSnapshot.primarySubtitleLanguage || settingsSnapshot.secondarySubtitleLanguage;
-      const details = readPlayerMetadata(video, watchId, !panel.hidden || Boolean(wantsPair));
+      const details = readPlayerMetadata(video, watchId, !panel.hidden || Boolean(wantsPair && (!metadata.tracks?.length
+        || (settingsSnapshot.primarySubtitleLanguage && primaryApplied !== settingsSnapshot.primarySubtitleLanguage)
+        || (settingsSnapshot.secondarySubtitleLanguage && !secondaryApplied))));
       applyPair(video, watchId, details);
-      if (Date.now() >= nextMenuCheck) {
+      if (watchId && Date.now() >= nextMenuCheck && (Date.now() <= menuCheckUntil || nativeMenu.mounted?.())) {
         nativeMenu.update();
         nextMenuCheck = Date.now() + 350;
       }
@@ -533,6 +547,7 @@
       const result = bulk.update({ video: readyVideo, watchId, source: activeSource, target: activeTarget, kind: activeKind,
         trackId: activeTrackId, enabled: Boolean(enabledFor), title: enabledFor && readyVideo ? details.title || readTitle(video, watchId) : "" });
       present(enabledFor && !readyVideo ? { status: "waiting", text: "" } : result);
+      return result.nextCueTime ?? Infinity;
     }
 
     function getState() {
@@ -590,6 +605,9 @@
 
     const nativeMenu = root.NetflixSecondarySubtitleMenu.create({ document, getState,
       onSelect: choice => setFromPopup({ ...choice, watchId: getVideoId(), enabled: choice.kind !== "off" }) });
+    for (const event of ["pointerover", "pointerup", "focusin", "keyup"]) {
+      window.addEventListener(event, () => { menuCheckUntil = Date.now() + 2000; }, { capture: true, passive: true });
+    }
     target.addEventListener("change", () => {
       const choice = optionDetails();
       selectOption(choice.kind, choice.target, choice.trackId);

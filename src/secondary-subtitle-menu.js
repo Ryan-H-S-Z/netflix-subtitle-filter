@@ -160,7 +160,7 @@
       const text = kind === "off" ? "" : state.statusText || "";
       if (status.textContent !== text) status.textContent = text;
     }
-    return { update, dispose };
+    return { update, dispose, mounted: () => Boolean(column?.isConnected) };
   }
 
   return { create };

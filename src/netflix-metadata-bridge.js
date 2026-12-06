@@ -371,6 +371,7 @@
   }
 
   function processObservedPayload(payload) {
+    if (/^\/watch\//.test(location.pathname)) return;
     let result = { complete: false, changed: false };
     try {
       result = mergePayloadFacts(payload);
@@ -455,6 +456,7 @@
   }
 
   function claimResponseRead() {
+    if (/^\/watch\//.test(location.pathname)) return false;
     const now = Date.now();
     if (responseWindowStartedAt === null || now - responseWindowStartedAt >= 60_000) {
       responseWindowStartedAt = now;
@@ -782,9 +784,7 @@
 
   function scanPendingIds() {
     scanTimer = null;
-    if (!pendingIds.size) {
-      return;
-    }
+    if (!pendingIds.size || /^\/watch\//.test(location.pathname)) return;
 
     scanInlineCachesOnce();
     publishEvidenceForActive();

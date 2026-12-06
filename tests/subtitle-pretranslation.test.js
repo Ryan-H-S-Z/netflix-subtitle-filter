@@ -440,3 +440,12 @@ test("shows streamed cues at playback time while the rest of the file is pending
   finish({ok:true, translations:["一", "第二条", "三"]}); await flush();
   assert.equal(controller.update(options).status, "bulk_ready");
 });
+
+test("estimates the next media-clock change in gaps, overlapping cues, and after seeking", async () => {
+  const run = setup([{start:1,end:4,text:"Long"}, {start:2,end:2.15,text:"Short"}, {start:5,end:7,text:"Next"}]);
+  run.update(); await flush(); run.update(); run.finish(0); await flush();
+  for (const [time, expected] of [[0.1,1], [1.9,2], [2.01,2.15], [2.2,4], [4,5], [8,Infinity], [1,2]]) {
+    run.options.video.currentTime = time;
+    assert.equal(run.update().nextCueTime, expected);
+  }
+});

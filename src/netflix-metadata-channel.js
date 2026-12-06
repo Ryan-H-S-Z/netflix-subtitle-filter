@@ -173,7 +173,7 @@
   }
 
   function inspectScript(script) {
-    if (!script || String(script.tagName || "").toUpperCase() !== "SCRIPT") {
+    if (/^\/watch\//.test(location.pathname) || !script || String(script.tagName || "").toUpperCase() !== "SCRIPT") {
       return;
     }
     const source = typeof script.getAttribute === "function"
@@ -219,6 +219,7 @@
 
     if (typeof globalThis.MutationObserver === "function") {
       const observer = new globalThis.MutationObserver((records) => {
+        if (/^\/watch\//.test(location.pathname)) return;
         for (const record of records) {
           for (const node of Array.from(record.addedNodes || [])) {
             inspectNode(node);

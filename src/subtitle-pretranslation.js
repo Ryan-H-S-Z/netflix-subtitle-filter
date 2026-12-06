@@ -246,10 +246,15 @@
 
     function activeRows(rows, time) {
       const active = [];
-      for (let i = firstCueAtOrAfter(rows, time); i < rows.length && rows[i].start <= time; i++) {
-        if (time < rows[i].end) active.push(rows[i]);
+      let next = Infinity;
+      let i = firstCueAtOrAfter(rows, time);
+      for (; i < rows.length && rows[i].start <= time; i++) {
+        if (time < rows[i].end) {
+          active.push(rows[i]);
+          next = Math.min(next, rows[i].end);
+        }
       }
-      return active;
+      return { rows: active, next: Math.min(next, rows[i]?.start ?? Infinity) };
     }
 
     function update({ video, watchId, enabled, kind = "ai", source, target, trackId = "", title, selection = {} }) {
@@ -305,13 +310,14 @@
       else if (complete) status = official ? "official_ready" : "bulk_ready";
       else if (total) status = "bulk_progress";
       else if (job.attempts && !job.request) status = "bulk_unavailable";
-      const rows = total && !video.seeking && Number.isFinite(video.currentTime) ? activeRows(job.rows, video.currentTime) : [];
+      const { rows, next } = total && !video.seeking && Number.isFinite(video.currentTime)
+        ? activeRows(job.rows, video.currentTime) : { rows: [], next: Infinity };
       const text = job.imageTrack ? "" : rows.map(row => official ? row.text : row.translation).filter(Boolean).join("\n");
       let reason = status === "bulk_unavailable" ? job.reason : "";
       if (reason === "needs_dialogue" && job.dialogueRetries >= MAX_DIALOGUE_RETRIES) reason = "dialogue_unconfirmed";
       if (reason === "target_unverified" && job.dialogueRetries < MAX_DIALOGUE_RETRIES) reason = "waiting_target_dialogue";
       if (reason === "target_unverified_terminal") reason = "target_unverified";
-      return { status, text, images: job.imageTrack ? rows : [], imageTrack: job.imageTrack, reason,
+      return { status, text, nextCueTime: next, images: job.imageTrack ? rows : [], imageTrack: job.imageTrack, reason,
         language: job.language, done: official ? total : Math.min(total, job.done), total, inFlight: job.queue?.pending || 0 };
     }
 

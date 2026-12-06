@@ -320,7 +320,7 @@ test("passive XHR observation preserves open/send results and publishes the acti
   assert.deepEqual(Array.from(mappingMessage.pairs, (pair) => Array.from(pair)), [["2000", "1000"]]);
 });
 
-function createScanHarness(identity, falcorCache = {}) {
+function createScanHarness(identity, falcorCache = {}, pathname = "/browse") {
   const listeners = new Map();
   const messages = [];
   const timers = makeTimerQueue();
@@ -329,7 +329,7 @@ function createScanHarness(identity, falcorCache = {}) {
     netflix: { falcorCache },
     location: {
       origin: "https://www.netflix.com",
-      href: "https://www.netflix.com/browse"
+      href: "https://www.netflix.com" + pathname, pathname
     },
     document: { scripts: [] },
     URL,
@@ -482,4 +482,11 @@ test("targeted facts quarantine an ID that conflicts between a self type and a s
 
   assert.ok(harness.messages.every((message) => message.pairs.length === 0));
   assert.ok(harness.messages.some((message) => message.ambiguousIds.includes("80000")));
+});
+
+test("a pending card lookup never walks the Netflix catalog cache during playback", () => {
+  let reads = 0;
+  const harness = createScanHarness(identityModule, { get videos() { reads++; return {}; } }, "/watch/12345");
+  harness.dispatch(["12345"]); harness.drain();
+  assert.equal(reads, 0);
 });

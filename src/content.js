@@ -429,7 +429,7 @@
     return state.nativeTrack;
   }
 
-  function updateNativeFullscreenCues(video) {
+  function updateNativeFullscreenCues(video, currentCues) {
     if (!video || !isVideoFullscreen(video) || !state.cues.length) {
       destroyNativeTrack();
       return;
@@ -441,7 +441,7 @@
     }
 
     const subtitleTime = video.currentTime - state.offset;
-    const activeCues = findActiveCues(subtitleTime);
+    const activeCues = currentCues ?? findActiveCues(subtitleTime).active;
     const signature = `${state.settings.subtitleBottom}:` + activeCues
       .map((cue) => `${cue.start}|${cue.end}|${cue.text}`)
       .join("\u0000");
@@ -638,20 +638,33 @@
     }
 
     const active = [];
+    let next = Infinity;
     for (let index = low; index < state.cues.length; index += 1) {
       const cue = state.cues[index];
       if (cue.start > time) {
+        next = Math.min(next, cue.start);
         break;
       }
-      if (cue.end >= time) {
+      if (cue.end > time) {
+        next = Math.min(next, cue.end);
         active.push(cue);
       }
     }
 
-    return active;
+    return {active, next};
+  }
+
+  let cueTimer = null;
+  function scheduleBoundary(video, next) {
+    if (!video || video.paused || video.seeking || video.readyState < 3 || !(video.playbackRate > 0)) return;
+    const delay = (next - video.currentTime) * 1000 / video.playbackRate;
+    if (Number.isFinite(delay) && delay <= 650) {
+      cueTimer = window.setTimeout(renderSubtitles, Math.max(16, Math.ceil(delay)));
+    }
   }
 
   function renderSubtitles() {
+    window.clearTimeout(cueTimer);
     const watchId = getVideoId();
     const hasLocalSubtitles = Boolean(watchId && state.cues.length && state.loadedVideoId === watchId);
     if (!watchId) {
@@ -663,7 +676,8 @@
     }
 
     const now = performance.now();
-    if ((state.videoElement && !state.videoElement.isConnected) || now - state.lastVideoScanAt > 1200) {
+    if (state.lastVideoScanAt === -Infinity || (state.videoElement && !state.videoElement.isConnected)
+      || ((!state.videoElement || state.videoElement.paused) && now - state.lastVideoScanAt > 1200)) {
       const nextVideo = chooseLargestVideo();
       if (nextVideo !== state.videoElement) {
         state.videoElement = nextVideo;
@@ -675,9 +689,10 @@
     }
 
     const video = state.videoElement;
-    playerTranslation.update(video, watchId);
+    const next = playerTranslation.update(video, watchId);
     if (!hasLocalSubtitles) {
       if (!elements.subtitleLayer.hidden) elements.subtitleLayer.hidden = true;
+      scheduleBoundary(video, next);
       return;
     }
     if (!video || !Number.isFinite(video.currentTime)) {
@@ -685,8 +700,10 @@
       return;
     }
 
+    const {active, next: localNext} = findActiveCues(video.currentTime - state.offset);
+    scheduleBoundary(video, Math.min(next, localNext + state.offset));
     if (isVideoFullscreen(video)) {
-      updateNativeFullscreenCues(video);
+      updateNativeFullscreenCues(video, active);
       elements.subtitleLayer.hidden = true;
       return;
     }
@@ -695,8 +712,7 @@
       destroyNativeTrack();
     }
 
-    const subtitleTime = video.currentTime - state.offset;
-    const activeText = findActiveCues(subtitleTime).map((cue) => cue.text).join("\n");
+    const activeText = active.map((cue) => cue.text).join("\n");
 
     if (activeText !== state.lastRenderedText) {
       state.lastRenderedText = activeText;
@@ -1020,15 +1036,23 @@
     const nextWatchRoute = `${isWatchPage()}:${getVideoId() || ""}`;
     if (nextWatchRoute !== previousWatchRoute) {
       previousWatchRoute = nextWatchRoute;
+      if (!getVideoId()) { window.clearTimeout(cueTimer); playerTranslation.update(null, null); }
       state.videoElement = null;
       state.lastVideoScanAt = -Infinity;
       setPanelOpen(false);
       updateMode();
     }
     mountHost();
+    if (getVideoId() || state.videoElement) renderSubtitles();
   }, 600);
 
-  window.setInterval(renderSubtitles, 80);
+  for (const type of ["loadedmetadata", "playing", "seeked", "seeking", "ratechange", "pause"]) {
+    document.addEventListener(type, event => {
+      if (event.target.tagName !== "VIDEO" || !getVideoId()) return;
+      if (event.target !== state.videoElement) state.lastVideoScanAt = -Infinity;
+      renderSubtitles();
+    }, true);
+  }
 
   mountHost();
   updateFileStatus();
