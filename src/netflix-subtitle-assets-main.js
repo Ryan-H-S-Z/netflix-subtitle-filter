@@ -325,7 +325,9 @@
       const chosen = secondary ? resolveTrack(state, secondary.language, secondary.trackId, secondary.allowImages === true).best
         : state.tracks.find(entry => selectedId(entry) === temporary.previousId);
       const language = languageOf(chosen);
-      track = { ...state, active: chosen, listed: chosen, language };
+      // The selected descriptor can contain download URLs omitted from the menu entry.
+      const selected = chosen && selectedId(state?.active) === selectedId(chosen) ? state.active : chosen;
+      track = { ...state, active: selected, listed: chosen, language };
     }
     const languages = {
       language: track?.language || "", originalLanguage: track?.originalLanguage || "",

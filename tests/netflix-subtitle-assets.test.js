@@ -721,3 +721,35 @@ test("rereads a mismarked track URL once after Netflix selects the requested Tha
   assert.deepEqual(reads,["default","reload"]);
   assert.equal(f.active,f.en);
 });
+
+test("reads Thai dialogue from the active descriptor when the menu entry offers English", async t => {
+  const selected = {trackId:"thai",bcp47:"th",url:subtitleUrl};
+  const listed = {...selected,url:subtitleUrl+"-english"};
+  const f = setup({player:{getMovieId:()=>movieId,getTimedTextTrack:()=>selected,getTimedTextTrackList:()=>[listed]},
+    text:"สวัสดีตอนเช้าครับ"});
+  const thai = webvtt.replace(cueText,"สวัสดีตอนเช้าครับ")
+    + "\n00:00:05.000 --> 00:00:07.000\nวันนี้เป็นอย่างไรบ้าง\n\n00:00:08.000 --> 00:00:10.000\nยินดีที่ได้พบกัน\n";
+  let content = thai;
+  t.mock.method(globalThis,"fetch",async url=>new Response(url===subtitleUrl ? content : webvtt));
+  const options = {watchId:movieId,source:"original"};
+  const result = await assets.loadSecondary(f.video,options);
+  assert.equal(result?.language,"th");
+  assert.equal(result.cues.length,3);
+  content = thai.replace("วันนี้เป็นอย่างไรบ้าง","How are you today?").replace("ยินดีที่ได้พบกัน","Good to meet you.");
+  assert.equal(await assets.loadSecondary(f.video,options),null);
+});
+
+test("an unlinked mislabeled Thai candidate requires Thai dialogue at the exact playback time", async t => {
+  const entries = [{name:subtitleUrl,startTime:100,contentType:"text/vtt"}];
+  const text = "สวัสดีตอนเช้าครับ";
+  const content = webvtt.replace(cueText,text)
+    + "\n00:00:06.000 --> 00:00:08.000\nยินดีที่ได้พบกัน\n\n00:00:09.000 --> 00:00:10.000\nแล้วเจอกันใหม่\n";
+  const f = setup({entries,text,content});
+  t.mock.method(globalThis,"fetch",f.fetch);
+  const options = {watchId:movieId,source:"th",language:"th"};
+  assert.equal((await assets.load(f.video,options))?.language,"th");
+  f.video.currentTime = 7;
+  assert.equal(await assets.load(f.video,options),null);
+  f.line.innerText = "";
+  assert.equal(await assets.load(f.video,options),null);
+});

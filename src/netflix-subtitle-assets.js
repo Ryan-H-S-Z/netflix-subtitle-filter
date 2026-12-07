@@ -240,6 +240,20 @@
     return text.replace(wrap, "$1") === sample.text.replace(wrap, "$1");
   }
 
+  function hasThaiDialogueThroughout(cues) {
+    // Sample the whole timeline so a single Thai sign in an English file cannot qualify it.
+    const count = Math.min(15, cues.length);
+    if (count < 3) return false;
+    let thaiLines = 0;
+    for (let i = 0; i < count; i++) {
+      const text = cues[Math.floor(i * (cues.length - 1) / (count - 1))].text;
+      const thai = text.match(/(?=\p{L})\p{Script=Thai}/gu)?.length || 0;
+      const letters = text.match(/\p{L}/gu)?.length || 0;
+      if (thai >= 4 && thai > letters / 2) thaiLines++;
+    }
+    return thaiLines >= Math.ceil(count * 0.7);
+  }
+
   function sameCues(a, b) {
     return a === b || (a.length === b.length && a.every((cue, i) =>
       cue.start === b[i].start && cue.end === b[i].end && cue.text === b[i].text));
@@ -273,12 +287,19 @@
       try { onDiagnostic?.(code, code === "language_mismatch" ? mismatch : undefined); } catch { /* Diagnostic reporting is optional. */ }
       return null;
     }
-    function validated(file, knownLanguage, verifyDialogue, verifiedLanguage) {
+    function validated(file, knownLanguage, verifyDialogue, verifiedLanguage, linkedToTrack = false) {
       if (!file?.cues.length) { reason = "invalid_file"; return null; }
       const declared = shortLanguage(file.language) && shortLanguage(file.language) !== "und" && file.language;
       if (declared && knownLanguage && !sameLanguage(declared, knownLanguage)) {
         mismatch = { expected: knownLanguage, declared };
-        reason = "language_mismatch"; return null;
+        if (shortLanguage(knownLanguage) !== "th" || !hasThaiDialogueThroughout(file.cues)) {
+          reason = "language_mismatch"; return null;
+        }
+        if (!linkedToTrack && (!dialogue || (dialogue.text.match(/\p{Script=Thai}/gu)?.length || 0) < 6)) {
+          needsDialogue = true; return null;
+        }
+        if (dialogue && !matchesDialogue(file, dialogue, knownLanguage)) { needsDialogue = true; return null; }
+        return { cues: file.cues, language: knownLanguage };
       }
       if (verifyDialogue) {
         if (!dialogue || !knownLanguage || (!declared && !verifiedLanguage)) { needsDialogue = true; return null; }
@@ -305,7 +326,7 @@
       }
       const entry = files.get(url);
       if (entry.error) { reason = entry.error; return null; }
-      return current() ? validated(entry.file, knownLanguage, verifyDialogue, verifiedLanguage) : null;
+      return current() ? validated(entry.file, knownLanguage, verifyDialogue, verifiedLanguage, !verifyDialogue && (native || selected)) : null;
     }
     try {
       if (!current()) return null;
@@ -355,7 +376,7 @@
           const unique = item.uniqueTrack === true && shortLanguage(file.language) && active
             && sameLanguage(file.language, active);
           const verifyDialogue = !unique || !!referenceDialogue || (!secondary && !!dialogue);
-          const verified = validated(file, active || expected, verifyDialogue, active || confirmed);
+          const verified = validated(file, active || expected, verifyDialogue, active || confirmed, item.uniqueTrack === true && !!dialogue);
           if (verified) (verifyDialogue ? matchingDialogue : captured).push(verified);
         } else if (item?.evidence === "track" || (item?.evidence === "image" && secondary?.allowImages)
           || (item?.evidence === "dialogue" && !captured.length)) {
