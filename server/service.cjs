@@ -14,6 +14,18 @@ function same(a, b) {
 async function handler(config, requestModel) {
   await fs.mkdir(config.cache, { recursive: true });
   const jobs = new Map();
+  let running = 0;
+  const waiting = [];
+  async function runJob(translate) {
+    if (running < 2) running++;
+    else await new Promise(resolve => waiting.push(resolve));
+    try { return await translate(); }
+    finally {
+      const next = waiting.shift();
+      if (next) next();
+      else running--;
+    }
+  }
   const logFile = path.join(config.cache, "translation-events.jsonl");
   let logQueue = Promise.resolve();
   function record(event, fields = {}) {
@@ -29,7 +41,6 @@ async function handler(config, requestModel) {
   async function request(cues, track, log) {
     const today = new Date().toISOString().slice(0, 10);
     if (quota.date !== today) quota = { date: today, calls: 0 };
-    if (quota.calls >= (config.dailyCalls || 30)) throw Error("daily_limit");
     quota.calls++;
     const snapshot = JSON.stringify(quota);
     quotaWrite = quotaWrite.then(async () => {
@@ -78,7 +89,6 @@ async function handler(config, requestModel) {
       try { done = await fs.readFile(dest, "utf8"); } catch (e) { if(e.code !== "ENOENT") throw e; }
       if (done) { res.writeHead(200,{"Content-Type":"text/vtt"}); res.end(done); return; }
       if (!jobs.has(name)) {
-        if (jobs.size >= 2) return error(429,"busy");
         const jobId = randomUUID();
         const started = Date.now();
         const log = (event, fields) => record(event, { jobId, ...fields });
@@ -107,7 +117,7 @@ async function handler(config, requestModel) {
           catch (error) { if (error.code !== "ENOENT") throw error; }
           return files.generate(track, request, 2, log, { saved, save, publish, playheadMs: track.playheadMs });
         }
-        const result = translate().then(async vtt => {
+        const result = runJob(translate).then(async vtt => {
           stage = "cache_write";
           const temp = dest + "." + randomUUID() + ".tmp";
           await fs.writeFile(temp, vtt);

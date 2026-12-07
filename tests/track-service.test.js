@@ -52,6 +52,32 @@ test("HTTP miss, unauthorized generation, concurrent deduplication and persisted
   assert.equal(await (await fetch(url)).text(),translated);
   assert.equal(calls,1);
 });
+test("previous daily cap does not reject batches and a third title streams when a slot opens", async t => {
+  const cache = await fs.mkdtemp(path.join(os.tmpdir(), "subtitle-test-"));
+  await fs.writeFile(path.join(cache, "usage.json"), JSON.stringify({date:new Date().toISOString().slice(0,10),calls:30}));
+  let calls = 0, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const server = http.createServer(await handler({cache, token:"test", dailyCalls:30}, async cues => {
+    calls++;
+    await gate;
+    return modelResult(cues);
+  }));
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => { release(); server.closeAllConnections(); await new Promise(r => server.close(r)); await fs.rm(cache,{recursive:true,force:true}); });
+  const responses = [];
+  for (const id of ["1","2","3"]) {
+    const body = {...track, watchId:id};
+    const name = await files.filename(body);
+    responses.push(await fetch("http://127.0.0.1:" + server.address().port + "/netflix-subtitles/v1/" + name, {
+      method:"POST", headers:{Authorization:"Bearer test", Accept:"application/x-ndjson"}, body:JSON.stringify(body)
+    }));
+  }
+  assert.deepEqual(responses.map(response => response.status), [200,200,200]);
+  assert.ok(calls <= 2);
+  release();
+  for (const response of responses) assert.match(await response.text(), /"vtt":"WEBVTT/);
+  assert.equal(calls, 3);
+});
 test("extension worker validates the timeline and reuses remote files offline",async()=>{
   const vm = require("node:vm");
   const cache = new Map();
