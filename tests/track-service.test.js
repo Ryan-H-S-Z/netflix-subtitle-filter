@@ -260,3 +260,30 @@ test("worker decodes split UTF-8 progress frames before caching the complete VTT
   assert.deepEqual(structuredClone(await result),{ok:true,translations:["你好","再见"]});
   assert.equal(cache.size,1);
 });
+
+test("admin film quotas isolate tokens, persist and count a watch ID once per user", async t => {
+  const cache = await fs.mkdtemp(path.join(os.tmpdir(),"subtitle-limits-"));
+  const config = {cache,token:"shared",adminToken:"admin"};
+  const server = http.createServer(await handler(config,async cues => modelResult(cues)));
+  await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
+  t.after(async () => { server.closeAllConnections(); await new Promise(r=>server.close(r)); await fs.rm(cache,{recursive:true,force:true}); });
+  const base = "http://127.0.0.1:"+server.address().port+"/netflix-subtitles/";
+  const admin = (token,data) => fetch(base+"admin/settings",{method:data?"POST":"GET",headers:{authorization:"Bearer "+token},body:data && JSON.stringify(data)});
+  assert.equal((await admin("shared")).status,403);
+  await admin("admin",{action:"settings",defaultLimit:1,concurrency:3});
+  const {token} = await (await admin("admin",{action:"create",name:"viewer",limit:2})).json();
+  async function generate(token,watchId,target) {
+    const body = {...track,watchId,target};
+    return fetch(base+"v1/"+await files.filename(body),{method:"POST",headers:{authorization:"Bearer "+token},body:JSON.stringify(body)});
+  }
+  for (const target of ["ja","th"]) assert.match(await (await generate("shared","101",target)).text(),/WEBVTT/);
+  assert.equal((await generate("shared","102","th")).status,429);
+  assert.match(await (await generate(token,"102","th")).text(),/WEBVTT/);
+  assert.match(await (await generate("shared","102","th")).text(),/WEBVTT/);
+  const settings = await (await admin("admin")).json();
+  assert.deepEqual(settings.users.map(u=>u.used),[1,1]);
+  assert.equal(JSON.stringify(settings).includes(token),false);
+  const restored = await require("../server/admin.cjs").openAdmin(config,()=>{});
+  assert.equal(restored.concurrency(),3);
+  await assert.rejects(restored.reserve("default","103"),/daily_limit/);
+});

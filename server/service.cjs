@@ -2,29 +2,28 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const https = require("node:https");
-const { timingSafeEqual, randomUUID } = require("node:crypto");
+const { randomUUID } = require("node:crypto");
 const files = require("../src/track-file.js");
 require("../src/translation-api.js");
 const prefix = "/netflix-subtitles/v1/";
 const filenamePattern = /^\d{1,20}\.[a-f0-9]{64}\.[a-z0-9-]{2,32}\.v[12]\.vtt$/;
-function same(a, b) {
-  const left = Buffer.from(a), right = Buffer.from(b);
-  return left.length === right.length && timingSafeEqual(left, right);
-}
+const { openAdmin } = require("./admin.cjs");
 async function handler(config, requestModel) {
   await fs.mkdir(config.cache, { recursive: true });
   const jobs = new Map();
   let running = 0;
   const waiting = [];
-  async function runJob(translate) {
-    if (running < 2) running++;
-    else await new Promise(resolve => waiting.push(resolve));
-    try { return await translate(); }
-    finally {
-      const next = waiting.shift();
-      if (next) next();
-      else running--;
+  const admin = await openAdmin(config, drain);
+  function drain() {
+    while (waiting.length && running < admin.concurrency()) {
+      running++;
+      waiting.shift()();
     }
+  }
+  async function runJob(translate) {
+    await new Promise(resolve => { waiting.push(resolve); drain(); });
+    try { return await translate(); }
+    finally { running--; drain(); }
   }
   const logFile = path.join(config.cache, "translation-events.jsonl");
   let logQueue = Promise.resolve();
@@ -63,6 +62,7 @@ async function handler(config, requestModel) {
   return async (req, res) => {
     const error = (code, message) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify({error:message})); };
     if (req.url === prefix + "health" && req.method === "GET") { res.end('{"ok":true,"version":1}'); return; }
+    if (req.url === admin.base || req.url.startsWith(admin.base + "/")) return admin.route(req, res);
     const name = req.url.slice(prefix.length);
     if (!req.url.startsWith(prefix) || !filenamePattern.test(name)) return error(404,"not_found");
     const dest = path.join(config.cache, name);
@@ -72,7 +72,8 @@ async function handler(config, requestModel) {
         res.writeHead(200, { "Content-Type":"text/vtt; charset=utf-8" }); res.end(vtt); return;
       }
       if (req.method !== "POST") return error(405,"method");
-      if (!config.token || !same(req.headers.authorization || "", "Bearer " + config.token)) return error(403,"auth");
+      const user = admin.identify(req.headers.authorization);
+      if (!user) return error(403,"auth");
       if (!config.apiKey && !requestModel) return error(503,"no_key");
       let length = 0;
       const chunks = [];
@@ -88,6 +89,13 @@ async function handler(config, requestModel) {
       let done;
       try { done = await fs.readFile(dest, "utf8"); } catch (e) { if(e.code !== "ENOENT") throw e; }
       if (done) { res.writeHead(200,{"Content-Type":"text/vtt"}); res.end(done); return; }
+      try { await admin.reserve(user, String(track.watchId)); }
+      catch (e) {
+        if (e.message !== "daily_limit") throw e;
+        if (req.headers.accept !== "application/x-ndjson") return error(429,"daily_limit");
+        res.writeHead(200, {"Content-Type":"application/x-ndjson"});
+        res.end(JSON.stringify({error:"daily_limit"}) + "\n"); return;
+      }
       if (!jobs.has(name)) {
         const jobId = randomUUID();
         const started = Date.now();
@@ -167,6 +175,10 @@ async function handler(config, requestModel) {
 module.exports = { handler };
 if (require.main === module) (async () => {
   const config = JSON.parse((await fs.readFile(process.argv[2],"utf8")).replace(/^\uFEFF/,""));
+  const adminPath = path.join(path.dirname(process.argv[2]), "admin-token.txt");
+  try { await fs.writeFile(adminPath, require("node:crypto").randomBytes(32).toString("hex"), { flag:"wx", mode:0o600 }); }
+  catch (e) { if (e.code !== "EEXIST") throw e; }
+  config.adminToken = (await fs.readFile(adminPath, "utf8")).trim();
   config.apiKey = process.env.OPENAI_API_KEY || config.apiKey;
   const server = https.createServer({cert:await fs.readFile(config.cert),key:await fs.readFile(config.key)},await handler(config));
   server.listen(config.port, config.host || "0.0.0.0");

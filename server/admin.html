@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>字幕服务设置</title><link rel="stylesheet" href="/netflix-subtitles/admin/style.css"><script defer src="/netflix-subtitles/admin/app.js"></script></head>
+<body><main><header><strong>Netflix 字幕助手</strong><h1>字幕服务设置</h1></header>
+<form id="login"><label>管理员令牌<input id="secret" type="password" required autocomplete="off"></label><button>进入设置</button></form>
+<div id="settings" hidden><section><h2>翻译限制</h2><p>每个用户按 UTC 自然日计数。同一影片或单集重复生成只计一次，读取已有译文免费。0 表示不限。</p>
+<form id="global"><label>默认每日影片数<input id="daily" type="number" min="0" required></label><label>同时翻译影片数<input id="parallel" type="number" min="1" required></label><button>保存设置</button></form></section>
+<section><h2>用户配额</h2><p>留空跟随默认配额。使用同一令牌的设备共享额度。</p><div id="users"></div></section>
+<section><h2>新增用户</h2><form id="create"><label>用户名<input id="username" maxlength="80" required></label><label>每日影片数<input id="limit" type="number" min="0" placeholder="跟随默认"></label><button>创建令牌</button></form>
+<label id="issued" hidden>新用户令牌（仅显示一次，请保存到该用户的插件设置）<input id="token" readonly></label></section></div><p role="status" id="status"></p></main></body></html>
