@@ -517,7 +517,7 @@ test("primary dialogue from before an Off reload rules out a still-painted same-
   }, { text: cueText, entries, content: expected });
   f.active = f.th;
   t.mock.method(globalThis, "fetch", f.fetch);
-  const file = await assets.loadSecondary(f.video, { watchId: movieId, source: "original" });
+  const file = await assets.loadSecondary(f.video, { watchId: movieId, source: "current" });
   assert.deepEqual(file?.cues, [{ start: 1, end: 5, text: cueText }]);
   assert.deepEqual(f.requests.map(entry => entry.url), [subtitleUrl]);
   assert.equal(f.active, f.th);
@@ -609,14 +609,14 @@ test("automatic selection skips an unavailable original language and synthetic f
   const en = { trackId: "en", bcp47: "en", url: subtitleUrl };
   const th = { trackId: "th", bcp47: "th", isDefault: true, url: subtitleUrl + "-th" };
   const fixture = setup({ player: { getMovieId: () => movieId, getTimedTextTrack: () => en, getTimedTextTrackList: () => [en, th],
-    getAudioTrackList: () => [{ bcp47: "ja", isOriginal: true }] }, content: webvtt.replace("Language: en", "Language: th") });
+    getAudioTrackList: () => [{ bcp47: "ja", isOriginal: true }] }, content: webvtt });
   fixture.video.textTracks = [{ label: "第二字幕", id: "synthetic", kind: "captions", language: "ja", mode: "showing" }];
   t.mock.method(globalThis, "fetch", fixture.fetch);
   const metadata = await assets.describe(fixture.video, movieId);
   assert.equal(metadata.currentTrackId, "en");
   assert.deepEqual(metadata.tracks.map(entry => entry.id), ["en", "th"]);
-  assert.equal((await assets.loadSecondary(fixture.video, { watchId: movieId, source: "original" })).language, "th");
-  assert.deepEqual(fixture.requests.map(entry => entry.url), [th.url]);
+  assert.equal((await assets.loadSecondary(fixture.video, { watchId: movieId, source: "original" })).language, "en");
+  assert.deepEqual(fixture.requests.map(entry => entry.url), [en.url]);
 });
 
 test("a rejected native restoration is retried against the exact original descriptor", async () => {
@@ -665,6 +665,30 @@ test("automatically uses the selected English track when the Thai original canno
   assert.equal(file?.cues[0].text,cueText);
 });
 
+test("a track-specific captured file can supply English text despite the Thai menu label", async () => {
+  const f = switchingFixture((state, track) => {
+    if (track === state.th) state.completeXhr({ body: webvtt });
+  });
+  const file = await assets.loadSecondary(f.video, { watchId: movieId, source: "th" });
+  assert.equal(file?.language, "en");
+  assert.equal(file?.cues[0].text, cueText);
+  assert.equal(f.active, f.off);
+});
+
+test("borrows English after the selected original is unavailable and restores Thai", async () => {
+  const f = switchingFixture((state, track) => {
+    if (track === state.en) state.completeXhr({ body: webvtt });
+  });
+  f.active = f.th;
+  f.video.ownerDocument.defaultView.netflix.appContext.state.playerApp.getAPI()
+    .videoPlayer.getVideoPlayerBySessionId().getAudioTrackList = () => [{ bcp47: "th", isOriginal: true }];
+  const file = await assets.loadSecondary(f.video, { watchId: movieId, source: "original" });
+  assert.equal(file?.language, "en");
+  assert.equal(file?.cues[0].text, cueText);
+  assert.ok(f.calls.includes("en"));
+  assert.equal(f.active, f.th);
+});
+
 test("a paused multilined subtitle still matches nested Netflix caption nodes and typographic quotes", async t => {
   const entries = [{name:subtitleUrl,startTime:100,contentType:"text/vtt"}];
   const f = setup({entries,content:webvtt.replace(cueText,"You can't leave the house..."),text:"You can’t leave\nthe house…"});
@@ -702,9 +726,7 @@ test("Thai ISO aliases agree and an unspecified header retains the verified trac
   header = "und";
   assert.equal((await assets.loadSecondary(f.video,options)).language,"th-th");
   header = "en";
-  let detail;
-  assert.equal(await assets.loadSecondary(f.video,{...options,onDiagnostic:(code,pair)=>{if(code==="language_mismatch") detail=pair;}}),null);
-  assert.deepEqual(detail,{expected:"th-th",declared:"en"});
+  assert.equal((await assets.loadSecondary(f.video,options)).language,"en");
 });
 
 test("rereads a mismarked track URL once after Netflix selects the requested Thai track", async t => {
@@ -736,7 +758,7 @@ test("reads Thai dialogue from the active descriptor when the menu entry offers 
   assert.equal(result?.language,"th");
   assert.equal(result.cues.length,3);
   content = thai.replace("วันนี้เป็นอย่างไรบ้าง","How are you today?").replace("ยินดีที่ได้พบกัน","Good to meet you.");
-  assert.equal(await assets.loadSecondary(f.video,options),null);
+  assert.equal((await assets.loadSecondary(f.video,options)).language,"en");
 });
 
 test("an unlinked mislabeled Thai candidate requires Thai dialogue at the exact playback time", async t => {

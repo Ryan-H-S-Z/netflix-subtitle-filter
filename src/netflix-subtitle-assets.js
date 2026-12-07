@@ -265,7 +265,7 @@
   }
 
   async function load(video, { track, source, watchId, language, signal, onDiagnostic, secondary, files = new Map(),
-    referenceDialogue, previousText, pinReference, afterSelection } = {}) {
+    referenceDialogue, previousText, pinReference, afterSelection, translateConflicts = false } = {}) {
     const doc = video?.ownerDocument;
     if (!doc || !/^\d+$/.test(watchId) || signal?.aborted) return null;
     watchId = String(watchId);
@@ -293,6 +293,12 @@
       if (declared && knownLanguage && !sameLanguage(declared, knownLanguage)) {
         mismatch = { expected: knownLanguage, declared };
         if (shortLanguage(knownLanguage) !== "th" || !hasThaiDialogueThroughout(file.cues)) {
+          // A displayed track descriptor (or native track element) binds this
+          // text to the title even if the menu and file disagree on language.
+          if (translateConflicts && linkedToTrack && !file.imageTrack
+            && (!verifyDialogue || (dialogue && matchesDialogue(file, dialogue, knownLanguage)))) {
+            return { cues: file.cues, language: declared };
+          }
           reason = "language_mismatch"; return null;
         }
         if (!linkedToTrack && (!dialogue || (dialogue.text.match(/\p{Script=Thai}/gu)?.length || 0) < 6)) {
@@ -374,9 +380,9 @@
           const { file } = files.get(key);
           if (!file) { reason = "invalid_file"; continue; }
           const unique = item.uniqueTrack === true && shortLanguage(file.language) && active
-            && sameLanguage(file.language, active);
+            && (sameLanguage(file.language, active) || translateConflicts);
           const verifyDialogue = !unique || !!referenceDialogue || (!secondary && !!dialogue);
-          const verified = validated(file, active || expected, verifyDialogue, active || confirmed, item.uniqueTrack === true && !!dialogue);
+          const verified = validated(file, active || expected, verifyDialogue, active || confirmed, item.uniqueTrack === true && (!!dialogue || translateConflicts));
           if (verified) (verifyDialogue ? matchingDialogue : captured).push(verified);
         } else if (item?.evidence === "track" || (item?.evidence === "image" && secondary?.allowImages)
           || (item?.evidence === "dialogue" && !captured.length)) {
@@ -445,10 +451,10 @@
     const current = meta.currentLanguage || native?.language;
     const requested = language || source;
     const available = (meta.tracks || []).filter(track => allowImages || !track.isImageBased);
-    const automatic = [meta.originalLanguage, meta.defaultLanguage, current, "en", available[0]?.language]
+    const automatic = [meta.originalLanguage, "en", meta.defaultLanguage, current, available[0]?.language]
       .find(code => code && available.some(track => sameLanguage(track.language, code)));
     const wanted = requested === "current" ? current
-      : ["auto", "original"].includes(requested) ? automatic
+      : ["auto", "original"].includes(requested) ? automatic || "en"
       : requested;
     if (!valid()) return null;
     const matches = (meta.tracks || []).filter(entry => (!trackId || entry.id === trackId)
@@ -466,7 +472,7 @@
     const previousText = targetIsPrimary ? null : initialDialogue?.text;
     const files = new Map();
     const read = (pinReference = false, afterSelection = false) => load(video, { source: wanted, watchId, signal, secondary, files,
-      referenceDialogue, previousText, pinReference, afterSelection, onDiagnostic: (code, detail) => {
+      referenceDialogue, previousText, pinReference, afterSelection, translateConflicts: !allowImages && !trackId, onDiagnostic: (code, detail) => {
         if (code === "language_mismatch") mismatch = detail;
         if (code === "no_link" && reason !== "no_link") return;
         if (code === "needs_dialogue" && !targetIsPrimary) {
@@ -522,18 +528,13 @@
     try { file = await work; }
     finally { if (secondaryLoads.get(video) === work) secondaryLoads.delete(video); }
     if (file || !valid() || allowImages || trackId || !["auto", "original"].includes(requested)
-      || ["restore_failed", "track_changed"].includes(reason) || !current || !primaryIsText || targetIsPrimary) return file;
+      || ["restore_failed", "track_changed"].includes(reason)) return file;
 
-    // Only use the user's actual primary after the temporary subtitle selection has been restored.
+    const english = available.some(entry => !entry.isImageBased && sameLanguage(entry.language, "en"));
+    if (!english || sameLanguage(wanted, "en")) return null;
     const restored = await describe(video, watchId, signal);
-    const primary = restored.tracks?.find(entry => entry.id === meta.currentTrackId
-      && entry.id === restored.currentTrackId && !entry.isImageBased && sameLanguage(entry.language, current));
-    if (!valid() || !primary) return null;
-    const fallback = await load(video, { source: current, watchId, signal,
-      secondary: { language: current, trackId: primary.id, allowImages: false }, files, onDiagnostic });
-    if (!fallback || !valid()) return null;
-    const latest = await describe(video, watchId, signal);
-    return valid() && latest.currentTrackId === primary.id ? fallback : fail("track_changed");
+    if (!valid() || restored.currentTrackId !== meta.currentTrackId) return fail("track_changed");
+    return loadSecondary(video, { source: "en", watchId, signal, onDiagnostic });
   }
 
   async function setPrimary(video, watchId, track) {
