@@ -152,7 +152,8 @@
 
   function languageOf(track) {
     const code = track?.bcp47 || track?.language || "";
-    return /^[a-z]{2,3}(?:-[a-z0-9]{1,8})*$/i.test(code) && !/^(?:und|zxx)(?:-|$)/i.test(code) ? code.toLowerCase() : "";
+    if (!/^[a-z]{2,3}(?:-[a-z0-9]{1,8})*$/i.test(code) || /^(?:und|zxx)(?:-|$)/i.test(code)) return "";
+    return code.toLowerCase().replace(/^[a-z]{3}(?=-|$)/, base => new Intl.Locale(base).language);
   }
 
   function offTrack(track) {

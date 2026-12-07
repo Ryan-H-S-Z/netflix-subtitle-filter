@@ -691,3 +691,33 @@ test("Thai display wrapping can differ while dialogue characters and timing must
   f.video.currentTime = 12;
   assert.equal(await assets.load(f.video,options),null);
 });
+
+test("Thai ISO aliases agree and an unspecified header retains the verified track language", async t => {
+  const th = {trackId:"thai", bcp47:"tha-TH", url:subtitleUrl};
+  const f = setup({player:{getMovieId:()=>movieId,getTimedTextTrack:()=>th,getTimedTextTrackList:()=>[th]}});
+  let header = "tha";
+  t.mock.method(globalThis,"fetch",async()=>new Response(webvtt.replace("Language: en","Language: "+header)));
+  const options = {watchId:movieId,source:"th"};
+  assert.ok(await assets.loadSecondary(f.video,options));
+  header = "und";
+  assert.equal((await assets.loadSecondary(f.video,options)).language,"th-th");
+  header = "en";
+  let detail;
+  assert.equal(await assets.loadSecondary(f.video,{...options,onDiagnostic:(code,pair)=>{if(code==="language_mismatch") detail=pair;}}),null);
+  assert.deepEqual(detail,{expected:"th-th",declared:"en"});
+});
+
+test("rereads a mismarked track URL once after Netflix selects the requested Thai track", async t => {
+  const f = switchingFixture();
+  f.th.url = subtitleUrl;
+  f.active = f.en;
+  const reads = [];
+  t.mock.method(globalThis,"fetch", async (_url,options)=>{
+    reads.push(options.cache);
+    return new Response(f.active===f.th ? webvtt.replace("Language: en","Language: th") : webvtt);
+  });
+  const result = await assets.loadSecondary(f.video,{watchId:movieId,source:"th"});
+  assert.equal(result?.language,"th");
+  assert.deepEqual(reads,["default","reload"]);
+  assert.equal(f.active,f.en);
+});

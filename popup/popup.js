@@ -470,7 +470,8 @@
     translationRunStatus.textContent = progress
       ? t(translationState.inFlight ? "translationBatches" : "translationProgress",
         { done: translationState.done || 0, total: translationState.total, count: translationState.inFlight })
-      : t(key);
+      : key === "translationLanguageMismatch" && translationState.languageMismatch
+        ? t("translationLanguagePair", translationState.languageMismatch) : t(key);
   }
 
   function scheduleTranslationPoll() {

@@ -96,9 +96,10 @@
       Promise.resolve().then(() => loadFile(state.video, {
         track: state.track, source: state.source, language: state.requestedLanguage,
         trackId: state.trackId, allowImages: state.kind === "official", watchId: state.watchId, signal: request.signal,
-        onDiagnostic: reason => {
+        onDiagnostic: (reason, detail) => {
           if (state === job && !request.signal.aborted) {
             // An empty inventory on this attempt does not invalidate a previously observed candidate.
+            if (reason === "language_mismatch") state.languageMismatch = detail;
             state.reason = needsDialogue && reason === "no_link" ? previousReason : reason;
           }
         }
@@ -318,6 +319,7 @@
       if (reason === "target_unverified" && job.dialogueRetries < MAX_DIALOGUE_RETRIES) reason = "waiting_target_dialogue";
       if (reason === "target_unverified_terminal") reason = "target_unverified";
       return { status, text, nextCueTime: next, images: job.imageTrack ? rows : [], imageTrack: job.imageTrack, reason,
+        languageMismatch: reason === "language_mismatch" ? job.languageMismatch : undefined,
         language: job.language, done: official ? total : Math.min(total, job.done), total, inFlight: job.queue?.pending || 0 };
     }
 

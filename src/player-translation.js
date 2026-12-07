@@ -564,6 +564,7 @@
         currentLanguage: details.currentLanguage || "", currentTrackId: details.currentTrackId || "",
         available, inventoryReady: Boolean(available.length),
         status: enabled ? displayed.status : "off", reason: enabled ? displayed.reason || "" : "",
+        languageMismatch: enabled ? displayed.languageMismatch : undefined,
         statusText: enabled ? status.textContent : messages.off,
         inFlight: enabled ? displayed.inFlight || 0 : 0,
         done: enabled ? displayed.done || 0 : 0, total: enabled ? displayed.total || 0 : 0 };
