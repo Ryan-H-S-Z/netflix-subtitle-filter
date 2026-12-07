@@ -11,7 +11,7 @@
   const MAX_ASSET_ATTEMPTS = 3;
   const MAX_DIALOGUE_RETRIES = 2;
 
-  function createController({ loadFile, translate, translateTrack, getDialogue, now = Date.now }) {
+  function createController({ loadFile, translate, translateTrack, getDialogue, onUpdate, now = Date.now }) {
     let inFlight = 0;
     let job = null;
     let active = false;
@@ -70,7 +70,8 @@
       if (state.request || (state.rows.length && !state.recheckSource) || state.error || now() < state.nextAttempt) return;
       const element = Array.from(state.video.querySelectorAll?.("track[src]") || [])
         .find(node => state.track && node.track === state.track && node.readyState === 2);
-      if (element && install(state, element.track.cues, element.srclang || state.language)) return;
+      if (element && (state.kind === "official" || (state.video.duration > 0 && state.video.duration < 900))
+        && install(state, element.track.cues, element.srclang || state.language)) return;
       if (state.reason === "target_unverified_terminal") return;
       const tryAsset = !state.attempts || (state.assetReady && state.attempts < MAX_ASSET_ATTEMPTS);
       const needsDialogue = ["needs_dialogue", "target_unverified", "ambiguous_files"].includes(state.reason);
@@ -173,16 +174,21 @@
             if (!row.translation) state.done++;
             row.translation = text;
           }
+          onUpdate?.();
         });
         if (job !== state || state.queue !== queue) return;
-        if (!result?.ok || result.translations?.length !== state.rows.length) {
+        if (!result?.ok || !Array.isArray(result.translations) || result.translations.length !== state.rows.length
+          || !result.translations.every(line => typeof line === "string" && line.trim())) {
           state.error = result?.error || "api"; return;
         }
         state.rows.forEach((row, i) => { row.translation = result.translations[i]; });
         state.done = state.rows.length;
         state.fileComplete = true;
       } catch { if (state.queue === queue) state.error = "network"; }
-      finally { queue.pending = 0; }
+      finally {
+        queue.pending = 0;
+        if (active && job === state && state.queue === queue) onUpdate?.();
+      }
     }
 
     function schedule(state) {

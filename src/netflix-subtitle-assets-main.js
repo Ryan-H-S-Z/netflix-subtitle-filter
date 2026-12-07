@@ -176,7 +176,8 @@
       if (found) return null;
       // The player can give its Off menu row a real BCP-47 language and
       // isNoneTrack=false. It is not an alternate subtitle variant.
-      const realTrack = track => track && !offTrack(track) && !track.isForcedNarrative
+      const realTrack = track => track && !offTrack(track) && !track.isForcedNarrative && track.isForced !== true
+        && !/\bforced\b|\[fn\]|强制|強制|บังคับ/i.test(track.displayName || "")
         && ![track.trackType, track.rawTrackType, track.subType].some(value => /^(?:forced|forced[-_ ]?narrative)$/i.test(value || ""));
       const allTracks = (player.getTimedTextTrackList?.() || []).slice(0, 100);
       const tracks = allTracks.filter(realTrack);

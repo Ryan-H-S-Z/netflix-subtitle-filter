@@ -287,8 +287,21 @@
       try { onDiagnostic?.(code, code === "language_mismatch" ? mismatch : undefined); } catch { /* Diagnostic reporting is optional. */ }
       return null;
     }
+    let incomplete = false;
+    function incompleteTimeline(cues) {
+      // Long titles sometimes expose a signs-only track or just the first segment.
+      // Use the media duration so short episodes and trailers can still use short files.
+      const duration = video.duration;
+      if (!secondary || secondary.allowImages || !Number.isFinite(duration) || duration < 900) return false;
+      const sparse = cues.length < duration / 90;
+      const openingOnly = cues.every(cue => cue.end < Math.min(300, duration / 10));
+      if (!sparse && !openingOnly) return false;
+      incomplete = true;
+      return true;
+    }
     function validated(file, knownLanguage, verifyDialogue, verifiedLanguage, linkedToTrack = false) {
       if (!file?.cues.length) { reason = "invalid_file"; return null; }
+      if (incompleteTimeline(file.cues)) return null;
       const declared = shortLanguage(file.language) && shortLanguage(file.language) !== "und" && file.language;
       if (declared && knownLanguage && !sameLanguage(declared, knownLanguage)) {
         mismatch = { expected: knownLanguage, declared };
@@ -349,7 +362,7 @@
           const items = node.track?.cues;
           if (items?.length && items.length <= MAX_CUES) {
             const cues = Array.from(items, cue => ({ start: cue.startTime, end: cue.endTime, text: cue.text }));
-            if (cues.every(c => Number.isFinite(c.start) && Number.isFinite(c.end) && c.start >= 0 && c.end > c.start
+            if (!incompleteTimeline(cues) && cues.every(c => Number.isFinite(c.start) && Number.isFinite(c.end) && c.start >= 0 && c.end > c.start
               && typeof c.text === "string" && c.text.trim())) return { language: node.srclang || node.track.language, cues };
           }
         }
@@ -414,7 +427,7 @@
       }
     } catch { /* Unsupported layouts and CORS failures leave live captions available. */ }
     finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
-    return fail(needsDialogue ? "needs_dialogue" : reason);
+    return fail(incomplete ? "incomplete_track" : needsDialogue ? "needs_dialogue" : reason);
   }
 
   const secondaryLoads = new WeakMap();

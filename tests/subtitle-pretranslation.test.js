@@ -422,9 +422,10 @@ test("switching back to a completed AI track reuses it within the same title", a
 test("shows streamed cues at playback time while the rest of the file is pending", async () => {
   const options = setup([]).options;
   options.video.currentTime = 2.2;
-  let publish, finish;
+  let publish, finish, updates = 0;
   const controller = createController({
     loadFile: async () => ({ cues: cues(3), language: "en" }),
+    onUpdate() { updates++; },
     translateTrack(track, active, progress) {
       assert.equal(track.playheadMs, 2200);
       publish = progress;
@@ -433,11 +434,13 @@ test("shows streamed cues at playback time while the rest of the file is pending
   });
   controller.update(options); await flush(); controller.update(options);
   publish([[2, "第二条"]]);
+  assert.equal(updates, 1);
   const partial = controller.update(options);
   assert.equal(partial.status, "bulk_progress");
   assert.equal(partial.text, "第二条");
   assert.equal(partial.done, 1);
   finish({ok:true, translations:["一", "第二条", "三"]}); await flush();
+  assert.equal(updates, 2);
   assert.equal(controller.update(options).status, "bulk_ready");
 });
 

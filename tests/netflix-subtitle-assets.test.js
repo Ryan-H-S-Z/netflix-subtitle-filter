@@ -775,3 +775,21 @@ test("an unlinked mislabeled Thai candidate requires Thai dialogue at the exact 
   f.line.innerText = "";
   assert.equal(await assets.load(f.video,options),null);
 });
+
+test("a 12-cue signs file cannot mask a full dialogue file for a one-hour episode", async t => {
+  const sparse = Array.from({length: 12}, (_, i) => i * 280);
+  const full = Array.from({length: 720}, (_, i) => i * 5);
+  const vtt = starts => "WEBVTT\nLanguage: en\n\n" + starts.map(seconds => {
+    const stamp = n => new Date(n * 1000).toISOString().slice(11, 23);
+    return stamp(seconds) + " --> " + stamp(seconds + 2) + "\nLine " + seconds + "\n";
+  }).join("\n");
+  const en = {trackId: "en", bcp47: "en", url: subtitleUrl};
+  const listed = {...en, url: subtitleUrl + "-full"};
+  const f = setup({player: {getMovieId: () => movieId, getTimedTextTrack: () => en,
+    getTimedTextTrackList: () => [listed]}});
+  f.video.duration = 3600;
+  t.mock.method(globalThis, "fetch", async url => new Response(vtt(url === en.url ? sparse : full)));
+  const file = await assets.loadSecondary(f.video, {watchId: movieId, source: "original"});
+  assert.equal(file?.cues.length, 720);
+  assert.equal(file.cues[360].start, 1800);
+});

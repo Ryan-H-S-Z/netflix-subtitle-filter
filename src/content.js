@@ -338,8 +338,15 @@
     setTimer: window.setTimeout.bind(window),
     clearTimer: window.clearTimeout.bind(window)
   });
+  let translationFrame = 0;
   const playerTranslation = globalThis.NetflixSubtitlePlayerTranslation.mount({
-    shadow, getVideoId, saveSettings
+    shadow, getVideoId, saveSettings, onUpdate() {
+      if (translationFrame) return;
+      translationFrame = requestAnimationFrame(() => {
+        translationFrame = 0;
+        renderSubtitles();
+      });
+    }
   });
 
   function isWatchPage() {

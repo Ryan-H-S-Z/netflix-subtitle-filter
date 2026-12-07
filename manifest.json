@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Netflix Subtitle Filter",
-  "version": "1.5.13",
+  "version": "1.5.14",
   "description": "Filter Netflix by subtitle language, import subtitles and show a second official or AI-translated full subtitle track.",
   "minimum_chrome_version": "114",
   "permissions": [
