@@ -14,7 +14,10 @@ function mountPlayer(tracks = []) {
   const inventory = [];
   const jobs = [];
   let activeText = "";
+  let clock = 0;
   let anchorChecks = 0;
+  let anchor = null;
+  let layer;
   const makeNode = () => ({
     children: [], dataset: {}, selectedOptions: [], options: [], nextElementSibling: {}, style: { setProperty() {} }, getBoundingClientRect: () => ({height: 24}),
     addEventListener() {}, append(...nodes) { this.children.push(...nodes); }, appendChild() {}, prepend() {},
@@ -27,8 +30,9 @@ function mountPlayer(tracks = []) {
   const panel = field("panel");
   panel.hidden = true;
   const scope = {
-    document: { createElement: makeNode, title: "Fixture" }, window: { addEventListener() {} },
-    NetflixPlayerCaptions: { findAnchor() { anchorChecks++; return null; } },
+    Date: { now: () => clock },
+    document: { createElement: makeNode, title: "Fixture" }, window: { innerWidth: 1920, innerHeight: 1080, addEventListener() {} },
+    NetflixPlayerCaptions: { findAnchor() { anchorChecks++; return anchor; } },
     AbortController, Option: class { constructor() { this.dataset = {}; } },
     NetflixSubtitleConfig: config,
     NetflixSubtitlePretranslation: { createController: () => ({
@@ -43,9 +47,9 @@ function mountPlayer(tracks = []) {
   vm.runInNewContext(playerCode, scope);
   let id = "83094092";
   const player = scope.NetflixSubtitlePlayerTranslation.mount({
-    shadow: { getElementById: field, appendChild() {} }, getVideoId: () => id, saveSettings: async () => {}
+    shadow: { getElementById: field, appendChild(node) { if (node.className === "subtitle-layer translation-layer") layer = node; } }, getVideoId: () => id, saveSettings: async () => {}
   });
-  return { player, id, panel, jobs, inventory, primaryChoices, setText(text) { activeText = text; }, anchorChecks: () => anchorChecks, nextEpisode(next) { id = next; } };
+  return { player, id, panel, jobs, inventory, primaryChoices, layer, advance() { clock += 700; }, setAnchor(value) { anchor = value; }, setText(text) { activeText = text; }, anchorChecks: () => anchorChecks, nextEpisode(next) { id = next; } };
 }
 
 test("an idle watch tab does not probe Netflix inventory; opening the subtitle picker requests it after metadata", () => {
@@ -120,4 +124,28 @@ test("repeated ticks for the same dialogue reuse the layout and new dialogue upd
   fixture.setText("Next");
   fixture.player.update(video,fixture.id);
   assert.equal(fixture.anchorChecks(),2);
+});
+
+test("a late Netflix caption cannot move a visible translation; later cues remember the measured height", async () => {
+  const f = mountPlayer();
+  const video = { readyState: 1, isConnected: true, closest: () => ({querySelector: () => null}),
+    getBoundingClientRect: () => ({left:0, right:1920, top:0, bottom:1080}) };
+  f.player.setSettings(config.DEFAULT_SETTINGS);
+  f.player.update(video, f.id);
+  await f.player.setFromPopup({watchId:f.id, kind:"ai", source:"en", target:"zh-hans"});
+  f.setText("第一句");
+  f.player.update(video, f.id);
+  const initial = f.layer.style.top;
+  f.setAnchor({getBoundingClientRect: () => ({top:650, bottom:700, height:50})});
+  f.advance();
+  f.player.update(video, f.id);
+  assert.equal(f.layer.style.top, initial);
+  f.setText("第二句");
+  f.player.update(video, f.id);
+  const anchored = f.layer.style.top;
+  assert.notEqual(anchored, initial);
+  f.setAnchor(null);
+  f.setText("第三句");
+  f.player.update(video, f.id);
+  assert.equal(f.layer.style.top, anchored);
 });

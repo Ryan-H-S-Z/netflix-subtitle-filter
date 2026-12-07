@@ -94,7 +94,8 @@
     shadow.appendChild(layer);
     let enabledFor = null;
     let currentVideo = null;
-    let displayed = { text: "", status: "off", anchor: null };
+    let displayed = { text: "", status: "off" };
+    let placement = null;
     let imageSource = null;
     let imageSignature = "";
     let nativeElement = null;
@@ -302,6 +303,7 @@
         caption.style.removeProperty("padding");
       }
       if ((!text && !images) || !currentVideo?.isConnected) {
+        if (placement) placement.visible = false;
         if (!layer.hidden) layer.hidden = true;
         if (active && currentVideo?.isConnected && document.fullscreenElement === currentVideo && nativeElement?.parentNode === currentVideo) {
           if (nativeCue?.track === nativeElement.track) nativeElement.track.removeCue(nativeCue);
@@ -332,12 +334,22 @@
         layer.hidden = true;
         return;
       }
-      const anchor = displayed.anchor?.isConnected ? displayed.anchor.getBoundingClientRect() : null;
-      const hasAnchor = anchor && anchor.height > 0 && anchor.height < frameHeight / 2
-        && anchor.bottom > top && anchor.top < bottom;
-      const anchorTop = hasAnchor ? anchor.top : bottom - frameHeight * 0.12;
-      const anchorBottom = hasAnchor ? anchor.bottom : bottom - frameHeight * 0.07;
-      const y = (above ? anchorTop - 5 : anchorBottom + 5) - frameHeight * offset / 100;
+      // Snapshot a relative position for each cue. Netflix can create or move its
+      // caption element after our cue is visible, especially when controls fade.
+      const fullscreen = document.fullscreenElement;
+      if (!placement || placement.video !== currentVideo || placement.watchId !== enabledFor
+        || placement.fullscreen !== fullscreen || placement.above !== above) {
+        placement = { video: currentVideo, watchId: enabledFor, fullscreen, above, fraction: above ? 0.79 : 0.94 };
+      }
+      if (!placement.visible || placement.text !== text || placement.end !== displayed.nextCueTime
+        || placement.image !== images?.[0]) {
+        const anchor = root.NetflixPlayerCaptions.findAnchor(currentVideo, side.value)?.getBoundingClientRect();
+        if (anchor && anchor.height > 0 && anchor.height < frameHeight / 2 && anchor.bottom > top && anchor.top < bottom) {
+          placement.fraction = ((above ? anchor.top - 5 : anchor.bottom + 5) - top) / frameHeight;
+        }
+        Object.assign(placement, { visible: true, text, end: displayed.nextCueTime, image: images?.[0] });
+      }
+      const y = top + frameHeight * (placement.fraction - offset / 100);
       if (images) showImages(displayed.imageTrack, images, width);
       else if (caption.textContent !== text) caption.textContent = text;
       layer.style.left = (left + width * 0.04) + "px";
@@ -432,12 +444,11 @@
       const sameImages = (displayed.images?.length || 0) === (result.images?.length || 0)
         && (!result.images?.length || result.images.every((row, i) => row === displayed.images[i]));
       const fullscreen = document.fullscreenElement;
-      const paint = result.text !== displayed.text || !sameImages || displayed.imageTrack !== result.imageTrack
+      const paint = result.text !== displayed.text || result.nextCueTime !== displayed.nextCueTime || !sameImages || displayed.imageTrack !== result.imageTrack
         || currentVideo !== lastVideo || fullscreen !== lastFullscreen || (fullscreen && fullscreen === currentVideo)
         || now >= nextLayoutCheck;
       lastVideo = currentVideo;
       lastFullscreen = fullscreen;
-      if (!paint) result.anchor = displayed.anchor;
       displayed = result;
       const progress = result.total ? `（${result.done}/${result.total} 条）` : "";
       const batches = result.status === "bulk_progress" && result.inFlight ? ` · ${result.inFlight} 批处理中` : "";
@@ -445,8 +456,6 @@
       if (status.textContent !== message) status.textContent = message;
       if (paint) {
         nextLayoutCheck = now + 600;
-        if (currentVideo && (result.text || result.images?.length) && fullscreen !== currentVideo)
-          displayed.anchor = root.NetflixPlayerCaptions.findAnchor(currentVideo, side.value);
         render();
       }
     }
