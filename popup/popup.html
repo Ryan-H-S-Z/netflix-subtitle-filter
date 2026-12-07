@@ -14,6 +14,7 @@
       </header>
       <nav class="view-tabs">
         <button data-view="player" aria-controls="player-view" aria-pressed="true" data-i18n="aiTab"></button>
+        <button data-view="style" aria-controls="style-view" aria-pressed="false" data-i18n="subStyle"></button>
         <button data-view="library" aria-controls="library-view" aria-pressed="false" data-i18n="subtitleLabels"></button>
       </nav>
       <section class="view" id="library-view" hidden>
@@ -46,22 +47,24 @@
             <button class="secondary" id="translation-stop" type="button" disabled hidden data-i18n="translationStop">Turn off</button>
           </div>
           <p id="translation-run-status" role="status" aria-live="polite"></p>
-          <details id="translation-key-settings">
-            <summary data-i18n="translationKeyLabel">Your OpenAI API key</summary>
-            <form id="translation-key-form" autocomplete="off">
-              <div class="translation-key-row">
-                <input id="translation-key" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" aria-label="Your OpenAI API key" data-i18n-aria-label="translationKeyLabel" disabled>
-                <button id="save-translation-key" type="submit" class="secondary" data-i18n="translationKeySave" disabled>Save key</button>
-              </div>
-            </form>
-            <div class="translation-key-row">
-              <span id="translation-key-status" role="status" aria-live="polite"></span>
-              <button id="clear-translation-key" type="button" class="text-button" data-i18n="translationKeyClear" hidden disabled>Clear key</button>
-            </div>
-          </details>
+
         </div>
-        <button class="nav divided" id="style-button"><b data-i18n="subStyle"></b><span data-i18n="styleOptions"></span></button>
         <div class="divided"><button class="nav" id="open-player-panel"><b data-i18n="importFile"></b><span data-i18n="selectFile"></span></button><small>SRT · VTT · ASS · SSA</small></div>
+      </section>
+      <section class="view panel" id="style-view" hidden>
+        <div class="row"><label for="style-placement" data-i18n="placementLabel"></label>
+          <select id="style-placement" disabled><option value="above" data-i18n="styleAbove"></option><option value="below" data-i18n="styleBelow"></option></select></div>
+        <div class="row"><strong data-i18n="moveLabel"></strong><div class="step-controls">
+          <button id="style-left" data-i18n-aria-label="moveLeft" disabled>←</button>
+          <button id="style-up" data-i18n-aria-label="moveUp" disabled>↑</button>
+          <button id="style-down" data-i18n-aria-label="moveDown" disabled>↓</button>
+          <button id="style-right" data-i18n-aria-label="moveRight" disabled>→</button>
+        </div></div>
+        <div class="row"><strong data-i18n="fontLabel"></strong><div class="step-controls">
+          <button id="style-smaller" data-i18n-aria-label="fontSmaller" disabled>−</button>
+          <output id="style-size"></output><button id="style-larger" data-i18n-aria-label="fontLarger" disabled>+</button></div></div>
+        <div class="row"><label for="style-color" data-i18n="colorLabel"></label><input type="color" id="style-color" disabled></div>
+        <label class="row switch"><span data-i18n="bgLabel"></span><input type="checkbox" id="style-background" role="switch" disabled></label>
       </section>
       <section class="view" id="custom-view" hidden>
         <div class="row"><h1 tabindex="-1" data-i18n="custom"></h1><button class="back" data-view="library" data-i18n="backLibrary"></button></div>
@@ -78,6 +81,19 @@
           <label for="primary-language" data-i18n="primaryTrack"></label>
           <select id="primary-language" disabled></select>
         </div>
+          <details id="translation-key-settings">
+            <summary data-i18n="translationKeyLabel">Your OpenAI API key</summary>
+            <form id="translation-key-form" autocomplete="off">
+              <div class="translation-key-row">
+                <input id="translation-key" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" aria-label="Your OpenAI API key" data-i18n-aria-label="translationKeyLabel" disabled>
+                <button id="save-translation-key" type="submit" class="secondary" data-i18n="translationKeySave" disabled>Save key</button>
+              </div>
+            </form>
+            <div class="translation-key-row">
+              <span id="translation-key-status" role="status" aria-live="polite"></span>
+              <button id="clear-translation-key" type="button" class="text-button" data-i18n="translationKeyClear" hidden disabled>Clear key</button>
+            </div>
+          </details>
       <section class="card locale-card">
         <label class="locale-row" for="ui-language">
           <span class="locale-icon" aria-hidden="true" title="Language / 语言 / 語言">

@@ -101,3 +101,9 @@ input { accent-color: var(--red); }
 .view-tabs { display: flex; gap: 4px; padding: 4px; margin-bottom: 16px; background: var(--panel); border-radius: 10px; }
 .view-tabs button { flex: 1; background: transparent; color: var(--muted); font-weight: 600; }
 .view-tabs button[aria-pressed="true"] { background: var(--selected); color: var(--text); }
+
+#style-view { gap: 16px; }
+.step-controls { display: flex; align-items: center; gap: 4px; }
+.step-controls button { min-width: 32px; padding: 5px 8px; }
+#style-size { min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; }
+#style-color { width: 40px; height: 28px; padding: 2px; cursor: pointer; }

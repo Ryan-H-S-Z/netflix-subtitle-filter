@@ -9,6 +9,8 @@
 
 video::cue(.nch-online-translation) {
   font-size: var(--nch-online-translation-size, 30px);
+  color: var(--nch-online-translation-color, white);
+  background-color: var(--nch-online-translation-background, rgba(0, 0, 0, .68));
 }
 
 [data-uia="selector-audio-subtitle"] > [data-nch-secondary-menu] {

@@ -35,7 +35,6 @@
   const translationTarget = document.getElementById("translation-target");
   const sourceLabel = document.getElementById("translation-source-label");
   const variantLabel = document.getElementById("track-variant-label");
-  const keySettings = document.getElementById("translation-key-settings");
   const stopTranslation = document.getElementById("translation-stop");
   const translationAction = document.getElementById("translation-action");
   const translationRunStatus = document.getElementById("translation-run-status");
@@ -50,7 +49,6 @@
   let filterDraftRevision = 0;
   let busyOperation = null;
   let nextBusyOperationId = 0;
-  let hasTranslationKey = false;
   let playbackTab = null;
   let translationState = null;
   let translationActionPending = false;
@@ -69,7 +67,7 @@
   function showView(next, userAction = true) {
     if (userAction) navigated = true;
     if (next === "settings" && view !== "settings") settingsReturnView = view;
-    if ((view === "custom" || (view === "settings" && settingsReturnView === "custom")) && ["library", "player"].includes(next) && filterDraftDirty) {
+    if ((view === "custom" || (view === "settings" && settingsReturnView === "custom")) && ["library", "player", "style"].includes(next) && filterDraftDirty) {
       filterDraft = rules.normalizeFilter(savedFilter);
       filterEnabledInput.checked = filterDraft.enabled;
       filterDraftDirty = false;
@@ -80,7 +78,7 @@
     for (const tab of document.querySelectorAll(".view-tabs button")) {
       tab.setAttribute("aria-pressed", String(tab.dataset.view === next || (tab.dataset.view === "library" && next === "custom")));
     }
-    for (const name of ["library", "player", "custom", "settings"]) {
+    for (const name of ["library", "player", "style", "custom", "settings"]) {
       document.getElementById(name + "-view").hidden = name !== next;
     }
     status.hidden = true;
@@ -123,7 +121,7 @@
 
   async function showStoredKeyStatus() {
     try {
-      hasTranslationKey = await sessionHasTranslationKey();
+      const hasTranslationKey = await sessionHasTranslationKey();
       clearKeyButton.hidden = !hasTranslationKey;
       setKeyStatus(hasTranslationKey ? "translationKeySaved" : "translationKeyEmpty");
     } catch {
@@ -154,7 +152,6 @@
         return;
       }
       await chrome.storage.session.set({ [translationKeyName]: key });
-      hasTranslationKey = true;
       if (translationMessage === "translationNeedKey") translationMessage = "";
       translationKeyInput.value = "";
       clearKeyButton.hidden = false;
@@ -172,7 +169,6 @@
     lockKeyControls(true);
     try {
       await chrome.storage.session.remove(translationKeyName);
-      hasTranslationKey = false;
       translationKeyInput.value = "";
       clearKeyButton.hidden = true;
       setKeyStatus("translationKeyCleared");
@@ -453,7 +449,6 @@
     translationSource.disabled = locked || official;
     translationSource.hidden = sourceLabel.hidden = choice.kind !== "ai";
     translationAction.hidden = !choice.kind;
-    keySettings.hidden = official && !hasTranslationKey;
 
     const fileError = active && translationState.status === "bulk_unavailable" && subtitleReadErrors[translationState.reason];
     const key = translationMessage || fileError || (active
@@ -482,8 +477,6 @@
     control.addEventListener("change", () => {
       subtitleDraftChanged = true;
       translationMessage = "";
-      if (subtitleChoice().kind === "ai" && !hasTranslationKey) keySettings.open = true;
-      if (subtitleChoice().kind === "official") keySettings.open = false;
       renderTranslationState();
     });
   }
@@ -510,7 +503,6 @@
         renderPair();
         translationMessage = "";
         setSubtitleChoices(choice);
-        if (initial) keySettings.open = false;
       } else {
         translationState = null;
         translationMessage = !tab ? "openWatchFirst" : initial ? "refreshWatchFirst" : "translationTitleChanged";
@@ -1012,7 +1004,6 @@
     }
   }
   openPlayerPanelButton.addEventListener("click", () => openPlayerPanel("file"));
-  document.getElementById("style-button").addEventListener("click", () => openPlayerPanel("style"));
 
   openOfficialCatalogButton.addEventListener("click", () => {
     openNetflixUrl(config.getFilterUrl(preferredLanguage)).catch(() => {
@@ -1049,8 +1040,48 @@
       finally { select.disabled = false; }
     });
   }
+  const styleKeys = ["translationPlacement", "translationOffset", "translationHorizontalOffset", "translationFontSize", "translationFontColor", "translationBackground"];
+  const style = {};
+  const styleInput = id => document.getElementById("style-" + id);
+  const styleSteps = [
+    ["left", "translationHorizontalOffset", -1, -25, 25], ["right", "translationHorizontalOffset", 1, -25, 25],
+    ["up", "translationOffset", 1, -25, 25], ["down", "translationOffset", -1, -25, 25],
+    ["smaller", "translationFontSize", -2, 16, 72], ["larger", "translationFontSize", 2, 16, 72]
+  ];
+  function renderStyle() {
+    styleInput("size").textContent = style.translationFontSize + " px";
+    styleInput("color").value = style.translationFontColor;
+    styleInput("background").checked = style.translationBackground;
+    styleInput("placement").value = style.translationPlacement;
+    for (const id of ["placement", "background", "color"]) styleInput(id).disabled = !initialized;
+    for (const [id, key, step, min, max] of styleSteps) {
+      styleInput(id).disabled = !initialized || (step < 0 ? style[key] <= min : style[key] >= max);
+    }
+  }
+  async function saveStyle(key, value) {
+    const old = style[key];
+    style[key] = value;
+    renderStyle();
+    try { await chrome.storage.sync.set({ [key]: value }); }
+    catch {
+      if (style[key] === value) style[key] = old;
+      renderStyle();
+      setStatus(t("saveFailed"), true);
+    }
+  }
+  for (const [id, key, step, min, max] of styleSteps) {
+    styleInput(id).addEventListener("click", () => saveStyle(key, Math.max(min, Math.min(max, style[key] + step))));
+  }
+  for (const [id, key] of [["placement", "translationPlacement"], ["color", "translationFontColor"], ["background", "translationBackground"]]) {
+    const input = styleInput(id);
+    input.addEventListener("change", () => saveStyle(key, id === "background" ? input.checked : input.value));
+  }
   chrome.storage.onChanged?.addListener((changes, area) => {
     if (area !== "sync") return;
+    if (styleKeys.some(key => key in changes)) {
+      for (const key of styleKeys) if (key in changes) style[key] = changes[key].newValue ?? config.DEFAULT_SETTINGS[key];
+      renderStyle();
+    }
     if (languagePickers.some(([key]) => key in changes)) {
       for (const [key] of languagePickers) if (key in changes) pair[key] = changes[key].newValue || "";
       renderPair();
@@ -1098,6 +1129,8 @@
       preferredInput.checked = true;
     }
     initialized = !loadFailed;
+    for (const key of styleKeys) style[key] = settings[key];
+    renderStyle();
     renderPair();
     renderGroups();
     syncControlStates();

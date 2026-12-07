@@ -46,7 +46,8 @@ async function openPopup(store, allowPermission, browser = null, legacySession =
         request: async ({ origins }) => { requests.push(...origins); return allowPermission; }
       },
       storage: {
-        sync: { get: defaults => browser ? Promise.resolve({ ...defaults, ...browser.settings }) : new Promise(() => {}) },
+        sync: { get: defaults => browser ? Promise.resolve({ ...defaults, ...browser.settings }) : new Promise(() => {}),
+          set: async values => Object.assign(browser.settings, values) },
         session: {
           getKeys: legacySession ? undefined : async () => [...store.keys()],
           get: async name => {
@@ -237,7 +238,7 @@ test("a Netflix track loads with no key and preserves the chosen caption variant
   const action = popup.element("translation-action");
   assert.equal(action.textContent, "Load Netflix subtitles");
   assert.equal(action.disabled, false);
-  assert.equal(popup.element("translation-key-settings").hidden, true);
+  assert.match(html, /id="settings-view"[\s\S]*id="translation-key-settings"/);
   assert.ok(!target.options.some(o => o.value === "ai:en"));
   assert.equal(target.hidden, false);
   assert.ok(!target.options.some(o => o.value === "ai:th"));
@@ -282,7 +283,7 @@ test("a late first inventory offers a free track when no key is stored", async (
   assert.equal(popup.element("translation-action").textContent, "Load Netflix subtitles");
   assert.match(popup.element("translation-target").value, /th-main/);
   assert.equal(popup.element("translation-action").disabled, false);
-  assert.equal(popup.element("translation-key-settings").hidden, true);
+  assert.match(html, /id="settings-view"[\s\S]*id="translation-key-settings"/);
 });
 
 test("available official Chinese variants and AI targets retain their script distinctions", async () => {
@@ -325,4 +326,23 @@ test("with second subtitles off the title panel offers no duplicate language or 
   for (const id of ["translation-target", "track-variant-label", "translation-source", "translation-action"]) {
     assert.equal(popup.element(id).hidden, true, id);
   }
+});
+
+test("the style tab follows AI and saves second subtitle preferences without starting a job", async () => {
+  assert.deepEqual([...html.matchAll(/<button data-view="(\w+)" aria-controls/g)].map(match => match[1]), ["player","style","library"]);
+  const browser = watchTab();
+  const popup = await openPopup(new Map(), true, browser);
+  await popup.element("style-up").listeners.click();
+  await popup.element("style-right").listeners.click();
+  await popup.element("style-larger").listeners.click();
+  popup.element("style-color").value = "#ffd800";
+  await popup.element("style-color").listeners.change();
+  popup.element("style-background").checked = false;
+  await popup.element("style-background").listeners.change();
+  assert.equal(browser.settings.translationOffset, 1);
+  assert.equal(browser.settings.translationHorizontalOffset, 1);
+  assert.equal(browser.settings.translationFontSize, 32);
+  assert.equal(browser.settings.translationFontColor, "#ffd800");
+  assert.equal(browser.settings.translationBackground, false);
+  assert.ok(browser.messages.every(m => m.type !== "NCH_SET_TRANSLATION"));
 });

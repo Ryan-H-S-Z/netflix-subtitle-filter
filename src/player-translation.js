@@ -97,6 +97,8 @@
     let displayed = { text: "", status: "off" };
     let placement = null;
     let horizontalOffset = 0;
+    let fontColor = defaults.translationFontColor;
+    let textBackground = "rgba(0, 0, 0, .68)";
     let imageSource = null;
     let imageSignature = "";
     let nativeElement = null;
@@ -223,7 +225,9 @@
     function clearNative() {
       if (nativeElement) {
         nativeElement.track.mode = "disabled";
-        nativeElement.parentElement?.style.removeProperty("--nch-online-translation-size");
+        for (const name of ["size", "color", "background"]) {
+          nativeElement.parentElement?.style.removeProperty("--nch-online-translation-" + name);
+        }
         nativeElement.remove();
         nativeElement = null;
         nativeCue = null;
@@ -246,9 +250,9 @@
       const t = video.currentTime;
       const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;");
       const literal = `<c.nch-online-translation>${escaped}</c>`;
-      const fontSize = size.value + "px";
-      if (video.style.getPropertyValue("--nch-online-translation-size") !== fontSize) {
-        video.style.setProperty("--nch-online-translation-size", fontSize);
+      for (const [suffix, value] of [["size", size.value + "px"], ["color", fontColor], ["background", textBackground]]) {
+        const property = "--nch-online-translation-" + suffix;
+        if (video.style.getPropertyValue(property) !== value) video.style.setProperty(property, value);
       }
       // Chromium can clear a programmatic cue as a newly appended track initializes.
       if (nativeCue && nativeCue.track !== nativeElement.track) nativeCue = null;
@@ -479,6 +483,10 @@
         selectOption("", settings.translationTarget || defaults.translationTarget);
       }
       side.value = settings.translationPlacement === "below" ? "below" : "above";
+      fontColor = /^#[0-9a-f]{6}$/i.test(settings.translationFontColor) ? settings.translationFontColor : defaults.translationFontColor;
+      textBackground = settings.translationBackground === false ? "transparent" : "rgba(0, 0, 0, .68)";
+      layer.style.setProperty("--translation-color", fontColor);
+      layer.style.setProperty("--translation-background", textBackground);
       horizontalOffset = bounded(settings.translationHorizontalOffset, -25, 25, 0);
       height.value = bounded(settings.translationOffset, -25, 25, defaults.translationOffset);
       size.value = bounded(settings.translationFontSize, 16, 72, defaults.translationFontSize);

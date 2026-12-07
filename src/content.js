@@ -75,7 +75,8 @@
         white-space: pre-line;
       }
       .translation-layer { bottom: auto; right: auto; }
-      .translation-layer .subtitle-text { font-size: var(--translation-size, 30px); max-width: 100%; }
+      .translation-layer .subtitle-text { font-size: var(--translation-size, 30px); color: var(--translation-color, white);
+        background: var(--translation-background, rgba(0, 0, 0, .68)); max-width: 100%; }
       .translation-controls { border-bottom: 1px solid rgba(255,255,255,.14); margin-bottom: 14px; padding-bottom: 12px; }
       .translation-controls input[type="range"] { accent-color: #e50914; min-width: 0; width: 115px; }
       .translation-controls .translation-status { color: #d9d9d9; margin: 8px 0 0; }

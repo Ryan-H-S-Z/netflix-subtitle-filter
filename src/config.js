@@ -74,6 +74,8 @@
     translationPlacement: "above",
     translationOffset: 0,
     translationHorizontalOffset: 0,
+    translationFontColor: "#ffffff",
+    translationBackground: true,
     translationFontSize: 30
   });
 
