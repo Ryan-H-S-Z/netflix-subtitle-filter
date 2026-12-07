@@ -280,7 +280,7 @@ test("two conflicting captures for the same requested track cannot be chosen by 
   const reasons = [];
   assert.equal(await assets.loadSecondary(f.video, { watchId: movieId, source: "en", trackId: "en-sdh",
     onDiagnostic: code => reasons.push(code) }), null);
-  assert.deepEqual(reasons, ["identity_mismatch"]);
+  assert.deepEqual(reasons, ["ambiguous_files"]);
   assert.deepEqual(f.requests, []);
 });
 
@@ -675,4 +675,19 @@ test("a paused multilined subtitle still matches nested Netflix caption nodes an
   assert.equal((await assets.load(f.video,{watchId:movieId,source:"en",language:"en"}))?.language,"en");
   f.line.innerText = "A different line entirely.";
   assert.equal(await assets.load(f.video,{watchId:movieId,source:"en",language:"en"}),null);
+});
+
+test("Thai display wrapping can differ while dialogue characters and timing must match", async t => {
+  const entries = [{name:subtitleUrl,startTime:100,contentType:"text/vtt"}];
+  const text = "สวัสดีตอนเช้าครับ";
+  const content = webvtt.replace("Language: en","Language: th").replace(cueText,text);
+  const f = setup({entries,content,text:"สวัสดี\nตอนเช้าครับ"});
+  t.mock.method(globalThis,"fetch",f.fetch);
+  const options = {watchId:movieId,source:"th",language:"th"};
+  assert.equal((await assets.load(f.video,options))?.cues[0].text,text);
+  f.line.innerText += "ไหม";
+  assert.equal(await assets.load(f.video,options),null);
+  f.line.innerText = text;
+  f.video.currentTime = 12;
+  assert.equal(await assets.load(f.video,options),null);
 });

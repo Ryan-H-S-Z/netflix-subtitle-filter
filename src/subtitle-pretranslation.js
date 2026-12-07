@@ -73,7 +73,7 @@
       if (element && install(state, element.track.cues, element.srclang || state.language)) return;
       if (state.reason === "target_unverified_terminal") return;
       const tryAsset = !state.attempts || (state.assetReady && state.attempts < MAX_ASSET_ATTEMPTS);
-      const needsDialogue = state.reason === "needs_dialogue" || state.reason === "target_unverified";
+      const needsDialogue = ["needs_dialogue", "target_unverified", "ambiguous_files"].includes(state.reason);
       const tryDialogue = needsDialogue && state.dialogueRetries < MAX_DIALOGUE_RETRIES;
       if (!tryAsset && !tryDialogue) return;
       const dialogue = getDialogue?.(state.video)?.text || "";

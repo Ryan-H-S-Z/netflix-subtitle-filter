@@ -227,6 +227,18 @@
     return text.normalize("NFC").replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/…/g, "...").replace(/[\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "").replace(/\s+/g, " ").trim();
   }
 
+  function matchesDialogue(file, sample, language) {
+    if (!sample) return false;
+    const active = file.cues.filter(cue => cue.start <= sample.time && sample.time < cue.end);
+    const text = dialogueText(active.map(cue => cue.text).join(" "));
+    if (text === sample.text) return true;
+    // Thai wraps without word separators. Netflix can render a soft break as a space
+    // even when the source cue has no space between the adjacent Thai characters.
+    if (shortLanguage(language) !== "th") return false;
+    const wrap = /(\p{Script=Thai}) +(?=\p{Script=Thai})/gu;
+    return text.replace(wrap, "$1") === sample.text.replace(wrap, "$1");
+  }
+
   function sameCues(a, b) {
     return a === b || (a.length === b.length && a.every((cue, i) =>
       cue.start === b[i].start && cue.end === b[i].end && cue.text === b[i].text));
@@ -262,11 +274,10 @@
     function validated(file, knownLanguage, verifyDialogue, verifiedLanguage) {
       if (!file?.cues.length) { reason = "invalid_file"; return null; }
       const declared = shortLanguage(file.language) && file.language;
-      if (declared && knownLanguage && !sameLanguage(declared, knownLanguage)) { reason = "identity_mismatch"; return null; }
+      if (declared && knownLanguage && !sameLanguage(declared, knownLanguage)) { reason = "language_mismatch"; return null; }
       if (verifyDialogue) {
         if (!dialogue || !knownLanguage || (!declared && !verifiedLanguage)) { needsDialogue = true; return null; }
-        const active = file.cues.filter(cue => cue.start <= dialogue.time && dialogue.time < cue.end);
-        if (dialogueText(active.map(cue => cue.text).join(" ")) !== dialogue.text) {
+        if (!matchesDialogue(file, dialogue, knownLanguage)) {
           needsDialogue = true;
           return null;
         }
@@ -347,11 +358,14 @@
         }
       }
       if (!result) {
-        const matches = captured.length ? captured : matchingDialogue;
+        let matches = captured.length ? captured : matchingDialogue;
         if (matches.some(file => !sameCues(file.cues, matches[0].cues))) {
           // A forced-narrative file can share the current sign with the full
           // dialogue track. A later spoken line can distinguish the two.
-          return fail(captured.length ? "identity_mismatch" : "needs_dialogue");
+          if (!captured.length) return fail("needs_dialogue");
+          const verified = matches.filter(file => matchesDialogue(file, dialogue, file.language));
+          if (!verified.length || verified.some(file => !sameCues(file.cues, verified[0].cues))) return fail("ambiguous_files");
+          matches = verified;
         }
         result = matches[0];
       }
