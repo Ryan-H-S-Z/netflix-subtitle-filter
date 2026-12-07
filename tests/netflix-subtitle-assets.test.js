@@ -652,3 +652,27 @@ test("quality picker requests only an advertised resolution on the matching movi
   delete player.setVideoTrack;
   assert.equal((await assets.videoQuality(video, movieId)).status, "unsupported");
 });
+
+test("automatically uses the selected English track when the Thai original cannot be verified", async t => {
+  const th = { trackId:"thai", bcp47:"th", url: subtitleUrl + "-thai" };
+  const en = { trackId:"english", bcp47:"en", url: subtitleUrl + "-english" };
+  const f = setup({player: { getMovieId: () => movieId, getTimedTextTrack: () => en,
+    getTimedTextTrackList: () => [th, en], getAudioTrackList: () => [{bcp47:"th", isOriginal:true}] }});
+  t.mock.method(globalThis,"fetch", f.fetch); // Both URLs return an English file, invalid for the Thai track.
+  assert.equal(await assets.loadSecondary(f.video,{watchId:movieId,source:"th"}),null);
+  const file = await assets.loadSecondary(f.video,{watchId:movieId,source:"original"});
+  assert.equal(file?.language,"en");
+  assert.equal(file?.cues[0].text,cueText);
+});
+
+test("a paused multilined subtitle still matches nested Netflix caption nodes and typographic quotes", async t => {
+  const entries = [{name:subtitleUrl,startTime:100,contentType:"text/vtt"}];
+  const f = setup({entries,content:webvtt.replace(cueText,"You can't leave the house..."),text:"You can’t leave\nthe house…"});
+  const outer = {...f.line, contains:node=>node===f.line};
+  f.video.closest = () => ({querySelectorAll:()=>[outer,f.line]});
+  f.video.paused = true;
+  t.mock.method(globalThis,"fetch",f.fetch);
+  assert.equal((await assets.load(f.video,{watchId:movieId,source:"en",language:"en"}))?.language,"en");
+  f.line.innerText = "A different line entirely.";
+  assert.equal(await assets.load(f.video,{watchId:movieId,source:"en",language:"en"}),null);
+});

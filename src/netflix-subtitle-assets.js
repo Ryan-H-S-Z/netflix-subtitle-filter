@@ -211,9 +211,11 @@
     if (!nodes.length) nodes = scope.querySelectorAll('.player-timedtext, [data-uia="player-timedtext"]');
     const lines = Array.from(nodes).filter(node => node.getClientRects().length
       && node.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) !== false);
-    const text = dialogueText(lines.map(node => node.innerText).join(" "));
+    // Some player layouts nest the two matching caption selectors around the same line.
+    const leaves = lines.filter(node => !lines.some(other => other !== node && node.contains?.(other)));
+    const text = dialogueText(leaves.map(node => node.innerText).join(" "));
     // A short interjection or a music glyph is weak evidence of title identity.
-    const caption = lines[0];
+    const caption = leaves[0];
     const marked = caption?.closest("[lang]");
     const layer = caption?.closest('.player-timedtext, [data-uia="player-timedtext"]');
     const language = marked === caption || (marked && layer?.contains(marked)) ? marked?.lang : "";
@@ -222,7 +224,7 @@
   }
 
   function dialogueText(text) {
-    return text.normalize("NFC").replace(/[\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "").replace(/\s+/g, " ").trim();
+    return text.normalize("NFC").replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/…/g, "...").replace(/[\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "").replace(/\s+/g, " ").trim();
   }
 
   function sameCues(a, b) {
@@ -264,7 +266,10 @@
       if (verifyDialogue) {
         if (!dialogue || !knownLanguage || (!declared && !verifiedLanguage)) { needsDialogue = true; return null; }
         const active = file.cues.filter(cue => cue.start <= dialogue.time && dialogue.time < cue.end);
-        if (dialogueText(active.map(cue => cue.text).join(" ")) !== dialogue.text) { reason = "identity_mismatch"; return null; }
+        if (dialogueText(active.map(cue => cue.text).join(" ")) !== dialogue.text) {
+          needsDialogue = true;
+          return null;
+        }
       }
       return { cues: file.cues, language: file.language || knownLanguage, ...(file.imageTrack ? { imageTrack: file.imageTrack } : {}) };
     }
@@ -387,7 +392,8 @@
     const sameTitle = () => doc?.location.pathname.match(/^\/watch\/(\d+)(?:\/|$)/)?.[1] === watchId;
     const valid = () => sameTitle() && video.isConnected && video.readyState !== 0
       && video.currentSrc === initialSrc && !signal?.aborted;
-    const fail = reason => { try { onDiagnostic?.(reason); } catch {} return null; };
+    let reason = "no_link";
+    const fail = code => { reason = code; try { onDiagnostic?.(code); } catch {} return null; };
     if (!win || !valid()) return null;
     const meta = await describe(video, watchId, signal);
     const native = Array.from(video.textTracks || []).find(track => officialNative(track) && track.mode === "showing");
@@ -404,7 +410,8 @@
       && (wanted ? sameLanguage(entry.language, wanted) : ["auto", "original"].includes(requested)));
     if (!allowImages && matches.length && matches.every(entry => entry.isImageBased)) return fail("image_source");
     if (!shortLanguage(wanted)) return fail("source_unavailable");
-    const secondary = { language: wanted, trackId: typeof trackId === "string" ? trackId : "", allowImages: allowImages === true };
+    const selected = available.find(entry => entry.id === meta.currentTrackId && sameLanguage(entry.language, wanted));
+    const secondary = { language: wanted, trackId: trackId || selected?.id || "", allowImages: allowImages === true };
     // Keep evidence from the user's selected track before briefly switching
     // through Off. Off can supply a different file in exactly the same language.
     const targetIsPrimary = current && sameLanguage(current, wanted) && (!trackId || meta.currentTrackId === trackId);
@@ -413,7 +420,6 @@
     const referenceDialogue = targetIsPrimary ? initialDialogue : null;
     const previousText = targetIsPrimary ? null : initialDialogue?.text;
     const files = new Map();
-    let reason = "no_link";
     const read = (pinReference = false) => load(video, { source: wanted, watchId, signal, secondary, files,
       referenceDialogue, previousText, pinReference, onDiagnostic: code => {
         if (code === "no_link" && reason !== "no_link") return;
@@ -466,8 +472,22 @@
       }
     })();
     secondaryLoads.set(video, work);
-    try { return await work; }
+    let file;
+    try { file = await work; }
     finally { if (secondaryLoads.get(video) === work) secondaryLoads.delete(video); }
+    if (file || !valid() || allowImages || trackId || !["auto", "original"].includes(requested)
+      || ["restore_failed", "track_changed"].includes(reason) || !current || !primaryIsText || targetIsPrimary) return file;
+
+    // Only use the user's actual primary after the temporary subtitle selection has been restored.
+    const restored = await describe(video, watchId, signal);
+    const primary = restored.tracks?.find(entry => entry.id === meta.currentTrackId
+      && entry.id === restored.currentTrackId && !entry.isImageBased && sameLanguage(entry.language, current));
+    if (!valid() || !primary) return null;
+    const fallback = await load(video, { source: current, watchId, signal,
+      secondary: { language: current, trackId: primary.id, allowImages: false }, files, onDiagnostic });
+    if (!fallback || !valid()) return null;
+    const latest = await describe(video, watchId, signal);
+    return valid() && latest.currentTrackId === primary.id ? fallback : fail("track_changed");
   }
 
   async function setPrimary(video, watchId, track) {
