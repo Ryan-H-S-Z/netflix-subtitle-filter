@@ -96,6 +96,7 @@
     let currentVideo = null;
     let displayed = { text: "", status: "off" };
     let placement = null;
+    let horizontalOffset = 0;
     let imageSource = null;
     let imageSignature = "";
     let nativeElement = null;
@@ -259,6 +260,9 @@
       } else if (!Number.isFinite(displayed.nextCueTime) && nativeCue.endTime < t + 0.5) {
         nativeCue.endTime = t + 1;
       }
+      const position = 50 + horizontalOffset;
+      if (nativeCue.position !== position) nativeCue.position = position;
+      if (nativeCue.positionAlign !== "center") nativeCue.positionAlign = "center";
       const nextLine = Math.min(96, Math.max(0, line));
       if (nativeCue.line !== nextLine) nativeCue.line = nextLine;
     }
@@ -352,8 +356,10 @@
       const y = top + frameHeight * (placement.fraction - offset / 100);
       if (images) showImages(displayed.imageTrack, images, width);
       else if (caption.textContent !== text) caption.textContent = text;
-      layer.style.left = (left + width * 0.04) + "px";
-      layer.style.width = (width * 0.92) + "px";
+      // Keep long lines inside the video as the caption center moves sideways.
+      const inset = 0.04 + Math.abs(horizontalOffset) / 100;
+      layer.style.left = (left + width * (inset + horizontalOffset / 100)) + "px";
+      layer.style.width = (width * (1 - 2 * inset)) + "px";
       layer.hidden = false;
       layer.style.top = y + "px";
       // Percentages in translateY refer to the caption's own height, including wrapped lines.
@@ -473,9 +479,23 @@
         selectOption("", settings.translationTarget || defaults.translationTarget);
       }
       side.value = settings.translationPlacement === "below" ? "below" : "above";
+      horizontalOffset = bounded(settings.translationHorizontalOffset, -25, 25, 0);
       height.value = bounded(settings.translationOffset, -25, 25, defaults.translationOffset);
       size.value = bounded(settings.translationFontSize, 16, 72, defaults.translationFontSize);
       previewStyle();
+    }
+
+    function moveSubtitle(key) {
+      if (!enabledFor || enabledFor !== getVideoId()) return null;
+      if (key === "w" || key === "s") {
+        height.value = bounded(Number(height.value) + (key === "w" ? 1 : -1), -25, 25, 0);
+        previewStyle();
+        return { translationOffset: Number(height.value) };
+      }
+      if (key !== "a" && key !== "d") return null;
+      horizontalOffset = bounded(horizontalOffset + (key === "d" ? 1 : -1), -25, 25, 0);
+      render();
+      return { translationHorizontalOffset: horizontalOffset };
     }
 
     function previewStyle() {
@@ -635,7 +655,7 @@
 
     status.textContent = messages.off;
     setSettings(defaults);
-    return { update, setSettings, getState, setFromPopup };
+    return { update, setSettings, getState, setFromPopup, moveSubtitle };
   }
 
   root.NetflixSubtitlePlayerTranslation = Object.freeze({ mount });

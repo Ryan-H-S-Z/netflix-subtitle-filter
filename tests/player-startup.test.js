@@ -149,3 +149,24 @@ test("a late Netflix caption cannot move a visible translation; later cues remem
   f.player.update(video, f.id);
   assert.equal(f.layer.style.top, anchored);
 });
+
+test("WASD moves the active second subtitle relative to its current position", async () => {
+  const f = mountPlayer();
+  const video = { readyState: 1, isConnected: true, closest: () => ({querySelector: () => null}),
+    getBoundingClientRect: () => ({left:0, right:1920, top:0, bottom:1080}) };
+  f.player.update(video, f.id);
+  assert.equal(f.player.moveSubtitle("a"), null);
+  await f.player.setFromPopup({watchId:f.id, kind:"ai", source:"en", target:"zh-hans"});
+  f.setText("字幕");
+  f.player.update(video, f.id);
+  const center = () => parseFloat(f.layer.style.left) + parseFloat(f.layer.style.width) / 2;
+  const x = center(), y = parseFloat(f.layer.style.top);
+  assert.equal(f.player.moveSubtitle("w").translationOffset, 1);
+  assert.ok(parseFloat(f.layer.style.top) < y);
+  f.player.moveSubtitle("s");
+  assert.equal(parseFloat(f.layer.style.top), y);
+  assert.equal(f.player.moveSubtitle("a").translationHorizontalOffset, -1);
+  assert.ok(center() < x);
+  f.player.moveSubtitle("d");
+  assert.equal(center(), x);
+});

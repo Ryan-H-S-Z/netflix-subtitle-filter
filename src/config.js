@@ -73,6 +73,7 @@
     translationTarget: "zh-hans",
     translationPlacement: "above",
     translationOffset: 0,
+    translationHorizontalOffset: 0,
     translationFontSize: 30
   });
 

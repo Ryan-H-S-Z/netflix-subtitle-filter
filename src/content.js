@@ -859,8 +859,10 @@
     }, 350);
   }
 
+  let translationPositionTimer;
+  const pendingPositionKeys = new Set();
   function handleSubtitleShortcut(event) {
-    if (!isWatchPage() || !state.cues.length || state.loadedVideoId !== getVideoId()
+    if (!isWatchPage()
       || event.defaultPrevented || event.isComposing || event.keyCode === 229
       || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) {
       return;
@@ -878,8 +880,21 @@
     if (!["w", "s", "a", "d"].includes(key)) {
       return;
     }
+    const moved = playerTranslation.moveSubtitle(key);
+    if (!moved && (!state.cues.length || state.loadedVideoId !== getVideoId())) return;
     event.preventDefault();
     event.stopImmediatePropagation();
+    if (moved) {
+      Object.assign(state.settings, moved);
+      for (const name of Object.keys(moved)) pendingPositionKeys.add(name);
+      window.clearTimeout(translationPositionTimer);
+      translationPositionTimer = window.setTimeout(() => {
+        const changes = Object.fromEntries([...pendingPositionKeys].map(name => [name, state.settings[name]]));
+        pendingPositionKeys.clear();
+        chrome.storage.sync.set(changes).catch(() => showToast("第二字幕位置已调整，但未能保存设置"));
+      }, 350);
+      return;
+    }
     if (key === "w" || key === "s") {
       adjustSubtitlePosition(key === "w" ? 2 : -2);
       showToast(`字幕高度：${state.settings.subtitleBottom}%`);
