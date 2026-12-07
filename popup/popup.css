@@ -39,7 +39,7 @@ button:disabled, input:disabled, select:disabled { opacity: .55; cursor: default
 button:not(:disabled):hover, summary:hover { filter: brightness(1.18); }
 .nav, .plain, .back { padding: 0; border-radius: 0; background: transparent; text-align: left; }
 .nav, summary { width: 100%; min-height: 26px; }
-.nav b, summary strong, .language-pair label, .stack > strong, .row > strong {
+.nav b, summary strong, .stack > strong, .row > strong {
   font-size: 14px; line-height: 1.45; font-weight: 600;
 }
 .nav span, summary .value { text-align: right; }
@@ -101,4 +101,3 @@ input { accent-color: var(--red); }
 .view-tabs { display: flex; gap: 4px; padding: 4px; margin-bottom: 16px; background: var(--panel); border-radius: 10px; }
 .view-tabs button { flex: 1; background: transparent; color: var(--muted); font-weight: 600; }
 .view-tabs button[aria-pressed="true"] { background: var(--selected); color: var(--text); }
-.language-pair { grid-template-columns: auto minmax(0,1fr); gap: 14px; align-items: center; }

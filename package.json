@@ -1,6 +1,6 @@
 {
   "name": "netflix-subtitle-filter",
-  "version": "1.5.10",
+  "version": "1.5.11",
   "private": true,
   "description": "A Manifest V3 extension for filtering Netflix titles by subtitle language, importing local subtitles and translating captions with OpenAI.",
   "scripts": {

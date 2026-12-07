@@ -31,7 +31,6 @@
   const translationKeyStatus = document.getElementById("translation-key-status");
   const saveKeyButton = document.getElementById("save-translation-key");
   const clearKeyButton = document.getElementById("clear-translation-key");
-  const translationCard = document.getElementById("translation-card");
   const translationSource = document.getElementById("translation-source");
   const translationTarget = document.getElementById("translation-target");
   const sourceLabel = document.getElementById("translation-source-label");
@@ -439,8 +438,6 @@
     const locked = !initialized || !translationState || translationActionPending;
     const official = choice.kind === "official";
 
-    document.getElementById("secondary-value").textContent = active
-      ? languageLabel(translationState.language || translationState.target) : t("stateOff");
     translationTarget.hidden = variantLabel.hidden = !official || tracksInPicker.size < 2;
     const healthyJob = active && ["bulk_loading", "bulk_progress", "bulk_ready", "official_ready"].includes(translationState.status);
     const alreadyLoaded = healthyJob && choice.kind === translationState.kind && (official

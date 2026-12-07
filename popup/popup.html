@@ -13,7 +13,7 @@
         <button id="settings-button" data-i18n-aria-label="settings" aria-controls="settings-view"><img src="../assets/settings.svg" alt=""></button>
       </header>
       <nav class="view-tabs">
-        <button data-view="player" aria-controls="player-view" aria-pressed="true" data-i18n="translationSetup"></button>
+        <button data-view="player" aria-controls="player-view" aria-pressed="true" data-i18n="aiTab"></button>
         <button data-view="library" aria-controls="library-view" aria-pressed="false" data-i18n="subtitleLabels"></button>
       </nav>
       <section class="view" id="library-view" hidden>
@@ -32,16 +32,10 @@
         </div>
       </section>
       <section class="view" id="player-view">
-        <div class="panel language-pair">
-          <label for="primary-language" data-i18n="primaryTrack"></label>
-          <select id="primary-language" disabled></select>
-          <label for="secondary-language" data-i18n="translationSetup"></label>
-          <select id="secondary-language" disabled></select>
-        </div>
-      <details class="card player-card" id="translation-card">
-        <summary><strong data-i18n="trackOptions"></strong><span class="value" id="secondary-value"></span></summary>
         <div class="player-body">
           <div class="translation-options">
+            <label for="secondary-language" data-i18n="translateTo"></label>
+            <select id="secondary-language" disabled></select>
             <label id="track-variant-label" for="translation-target" data-i18n="trackVariant" hidden>Subtitle track</label>
             <select id="translation-target" hidden disabled></select>
             <label id="translation-source-label" for="translation-source" data-i18n="translationSource">Translate from</label>
@@ -66,10 +60,7 @@
             </div>
           </details>
         </div>
-      </details>
-
-
-        <button class="nav" id="style-button"><b data-i18n="subStyle"></b><span data-i18n="styleOptions"></span></button>
+        <button class="nav divided" id="style-button"><b data-i18n="subStyle"></b><span data-i18n="styleOptions"></span></button>
         <div class="divided"><button class="nav" id="open-player-panel"><b data-i18n="importFile"></b><span data-i18n="selectFile"></span></button><small>SRT · VTT · ASS · SSA</small></div>
       </section>
       <section class="view" id="custom-view" hidden>
@@ -83,6 +74,10 @@
       </section>
       <section class="view" id="settings-view" hidden>
         <div class="row"><h1 tabindex="-1" data-i18n="settings"></h1><button class="back" id="settings-back" data-i18n="back"></button></div>
+        <div class="row">
+          <label for="primary-language" data-i18n="primaryTrack"></label>
+          <select id="primary-language" disabled></select>
+        </div>
       <section class="card locale-card">
         <label class="locale-row" for="ui-language">
           <span class="locale-icon" aria-hidden="true" title="Language / 语言 / 語言">
