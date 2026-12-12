@@ -18,9 +18,14 @@
     }
     if (units > 500000 || (track.title && (typeof track.title !== "string" || track.title.length > 180))) throw Error("invalid");
   }
+  function isSimplification(track) {
+    return track.target === "zh-hans" && /^zh-(?:hant|tw|hk|mo)(?:-|$)/i.test(track.source);
+  }
   async function filename(track) {
     validate(track);
-    const bytes = encoder.encode(JSON.stringify([track.source, track.rows]));
+    const identity = [track.source, track.rows];
+    if (isSimplification(track)) identity.push("opencc-1");
+    const bytes = encoder.encode(JSON.stringify(identity));
     const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
     return [track.watchId, Array.from(hash, n => n.toString(16).padStart(2, "0")).join(""), track.target, version, "vtt"].join(".");
   }
@@ -144,7 +149,7 @@
     } else await runGroup(cues);
     return vtt(track, output);
   }
-  const api = { filename, generate, validate, vtt };
+  const api = { filename, generate, validate, vtt, isSimplification };
   root.NetflixTrackFile = api;
   if (typeof module === "object") module.exports = api;
 })(globalThis);

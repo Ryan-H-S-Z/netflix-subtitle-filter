@@ -293,6 +293,8 @@ test("available official Chinese variants and AI targets retain their script dis
   const popup = await openPopup(new Map([[keyName, "local-test-key"]]), true, browser);
   const choices = popup.element("translation-target").options.map(o => o.value);
   assert.ok(choices.includes("ai:zh-hans"));
+  assert.equal(popup.element("translation-source").hidden, true);
+  assert.equal(popup.element("translation-action").dataset.i18n, "simplifyChinese");
   assert.ok(!choices.includes("ai:zh-hant"));
   assert.ok(popup.element("translation-source").options.some(o => o.value === "zh-TW"));
 });

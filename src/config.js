@@ -113,6 +113,11 @@
     });
   }
 
+  function traditionalSource(tracks, target) {
+    if (target !== "zh-hans" || matchOfficialLanguage(tracks, target)) return;
+    return matchOfficialLanguage(tracks.filter(track => !track.isImageBased), "zh-hant");
+  }
+
   function getLanguage(code) {
     return LANGUAGES[code] || LANGUAGES[DEFAULT_SETTINGS.preferredLanguage];
   }
@@ -187,6 +192,7 @@
     isCatalogFresh,
     getLanguage,
     matchOfficialLanguage,
+    traditionalSource,
     getFilterUrl,
     isNetflixUrl,
     isCardFilterPath,

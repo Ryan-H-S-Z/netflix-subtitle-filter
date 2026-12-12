@@ -9,9 +9,9 @@
   const menuSelector = '[data-uia="selector-audio-subtitle"]';
   const subtitleRow = '[data-uia^="subtitle-item-"]';
   const labels = {
-    en: { heading: "Second subtitles", off: "Off", ai: "AI full-track translation", billing: "Uses your OpenAI API key and is billed by usage." },
-    hans: { heading: "第二字幕", off: "关闭", ai: "AI 整轨翻译", billing: "使用你的 OpenAI API 密钥，按用量计费。" },
-    hant: { heading: "第二字幕", off: "關閉", ai: "AI 整軌翻譯", billing: "使用你的 OpenAI API 金鑰，按用量計費。" }
+    en: { convert: "Convert Traditional to Simplified Chinese", heading: "Second subtitles", off: "Off", ai: "AI full-track translation", billing: "Uses your OpenAI API key and is billed by usage." },
+    hans: { convert: "繁体转简体中文", heading: "第二字幕", off: "关闭", ai: "AI 整轨翻译", billing: "使用你的 OpenAI API 密钥，按用量计费。" },
+    hant: { convert: "繁體轉簡體中文", heading: "第二字幕", off: "關閉", ai: "AI 整軌翻譯", billing: "使用你的 OpenAI API 金鑰，按用量計費。" }
   };
 
   function menuLabels(locale) {
@@ -32,7 +32,7 @@
     for (const { code, label } of Object.values(config.LANGUAGES)) {
       if (config.matchOfficialLanguage(available, code)) continue;
       const name = names?.of(code) || label;
-      choices.push({ kind: "ai", target: code, label: copy.ai + " · " + name });
+      choices.push({ kind: "ai", target: code, label: config.traditionalSource(available, code) ? copy.convert : copy.ai + " · " + name });
     }
     return choices;
   }
@@ -103,7 +103,7 @@
         button.setAttribute("aria-selected", "false");
         button.tabIndex = -1;
         button.textContent = label;
-        if (kind === "ai") button.title = copy.billing;
+        if (kind === "ai" && label !== copy.convert) button.title = copy.billing;
         button.addEventListener("focus", () => moveTabStop(index));
         button.addEventListener("click", event => {
           event.stopPropagation();

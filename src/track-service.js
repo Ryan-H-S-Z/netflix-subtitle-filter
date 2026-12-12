@@ -58,6 +58,7 @@
       try { return parse(track,local); } catch { await chrome.storage.local.remove(cacheKey); }
     }
     const {openaiTranslationKey:key, subtitleServiceToken:token} = await chrome.storage.session.get(["openaiTranslationKey","subtitleServiceToken"]);
+    const convert = files.isSimplification(track);
     async function keep(vtt) {
       const result = parse(track,vtt);
       await chrome.storage.local.set({[cacheKey]:vtt}).catch(() => {});
@@ -68,11 +69,11 @@
         const response = await fetch(endpoint + name,{credentials:"omit",redirect:"error",signal:AbortSignal.timeout(8000)});
         if (response.ok) return keep(await response.text());
         if (response.status !== 404) throw Error("network");
-      } catch { if (!key) throw Error("network"); }
-      if (!key && !token) throw Error("service_token_missing");
-      return {ok:false,missing:true,payer:key ? "personal" : "service"};
+      } catch { if (convert || !key) throw Error("network"); }
+      if ((convert || !key) && !token) throw Error("service_token_missing");
+      return {ok:false,missing:true,payer:key && !convert ? "personal" : "service"};
     }
-    const payer = message.payer;
+    const payer = convert ? "service" : message.payer;
     if (payer === "personal" && !key) throw Error("no_key");
     if (payer !== "personal" && (payer !== "service" || !token)) throw Error("service_token_missing");
     const jobKey = payer + "/" + name;

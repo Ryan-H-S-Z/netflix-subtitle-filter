@@ -433,6 +433,7 @@
     const active = translationState?.enabled === true;
     const locked = !initialized || !translationState || translationActionPending;
     const official = choice.kind === "official";
+    const convert = choice.kind === "ai" && config.traditionalSource(translationState?.available || [], choice.target);
 
     translationTarget.hidden = variantLabel.hidden = !official || tracksInPicker.size < 2;
     const healthyJob = active && ["bulk_loading", "bulk_progress", "bulk_ready", "official_ready"].includes(translationState.status);
@@ -441,13 +442,13 @@
         && (!translationState.trackId || choice.trackId === translationState.trackId)
       : choice.target === translationState.target && choice.source === translationState.source);
     translationAction.disabled = locked || !choice.kind || alreadyLoaded;
-    translationAction.dataset.i18n = official ? "translationLoadOfficial" : "translationStart";
+    translationAction.dataset.i18n = official ? "translationLoadOfficial" : convert ? "simplifyChinese" : "translationStart";
     translationAction.textContent = t(translationAction.dataset.i18n);
     stopTranslation.hidden = !active;
     stopTranslation.disabled = locked || !active;
     translationTarget.disabled = locked;
     translationSource.disabled = locked || official;
-    translationSource.hidden = sourceLabel.hidden = choice.kind !== "ai";
+    translationSource.hidden = sourceLabel.hidden = choice.kind !== "ai" || Boolean(convert);
     translationAction.hidden = !choice.kind;
 
     const fileError = active && translationState.status === "bulk_unavailable" && subtitleReadErrors[translationState.reason];

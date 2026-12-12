@@ -793,3 +793,16 @@ test("a 12-cue signs file cannot mask a full dialogue file for a one-hour episod
   assert.equal(file?.cues.length, 720);
   assert.equal(file.cues[360].start, 1800);
 });
+
+test("simplified output prefers a Traditional track with generic Chinese file metadata over Thai", async t => {
+  const thai = {trackId:"th",bcp47:"th",url:subtitleUrl+"-th"};
+  const trad = {trackId:"tw",bcp47:"zh-TW",url:subtitleUrl+"-tw"};
+  const f = setup({player:{getMovieId:()=>movieId,getTimedTextTrack:()=>thai,
+    getAudioTrackList:()=>[{bcp47:"th",isOriginal:true}],getTimedTextTrackList:()=>[thai,trad]},
+    content:webvtt.replace("Language: en","Language: zh").replace(cueText,"歡迎來到臺灣！")});
+  t.mock.method(globalThis,"fetch",f.fetch);
+  const file = await assets.loadSecondary(f.video,{watchId:movieId,source:"original",target:"zh-hans"});
+  assert.equal(file?.language,"zh-hant");
+  assert.equal(file.cues[0].text,"歡迎來到臺灣！");
+  assert.deepEqual(f.requests.map(request=>request.url),[trad.url]);
+});

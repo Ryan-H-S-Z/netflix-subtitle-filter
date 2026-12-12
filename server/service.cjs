@@ -5,6 +5,8 @@ const https = require("node:https");
 const { randomUUID } = require("node:crypto");
 const files = require("../src/track-file.js");
 require("../src/translation-api.js");
+const OpenCC = require("opencc-js/t2cn");
+const simplify = OpenCC.Converter({ from:"tw", to:"cn" });
 const prefix = "/netflix-subtitles/v1/";
 const filenamePattern = /^\d{1,20}\.[a-f0-9]{64}\.[a-z0-9-]{2,32}\.v[12]\.vtt$/;
 const { openAdmin } = require("./admin.cjs");
@@ -74,7 +76,6 @@ async function handler(config, requestModel) {
       if (req.method !== "POST") return error(405,"method");
       const user = admin.identify(req.headers.authorization);
       if (!user) return error(403,"auth");
-      if (!config.apiKey && !requestModel) return error(503,"no_key");
       let length = 0;
       const chunks = [];
       for await (const chunk of req) {
@@ -89,7 +90,9 @@ async function handler(config, requestModel) {
       let done;
       try { done = await fs.readFile(dest, "utf8"); } catch (e) { if(e.code !== "ENOENT") throw e; }
       if (done) { res.writeHead(200,{"Content-Type":"text/vtt"}); res.end(done); return; }
-      try { await admin.reserve(user, String(track.watchId)); }
+      const convert = files.isSimplification(track);
+      if (!convert && !config.apiKey && !requestModel) return error(503,"no_key");
+      try { if (!convert) await admin.reserve(user, String(track.watchId)); }
       catch (e) {
         if (e.message !== "daily_limit") throw e;
         if (req.headers.accept !== "application/x-ndjson") return error(429,"daily_limit");
@@ -100,7 +103,7 @@ async function handler(config, requestModel) {
         const jobId = randomUUID();
         const started = Date.now();
         const log = (event, fields) => record(event, { jobId, ...fields });
-        log("job_start", { cues: track.rows.length, target: track.target });
+        log("job_start", { cues: track.rows.length, target: track.target, mode: convert ? "opencc" : "ai" });
         let stage = "translation";
         const partial = dest + (legacy ? ".aligned.partial.json" : ".partial.json");
         const listeners = new Set();
@@ -120,12 +123,13 @@ async function handler(config, requestModel) {
           return pendingWrite;
         }
         async function translate() {
+          if (convert) return files.vtt(track, track.rows.map(row => simplify(row[2])));
           let saved;
           try { saved = JSON.parse(await fs.readFile(partial, "utf8")); }
           catch (error) { if (error.code !== "ENOENT") throw error; }
           return files.generate(track, request, 2, log, { saved, save, publish, playheadMs: track.playheadMs });
         }
-        const result = runJob(translate).then(async vtt => {
+        const result = (convert ? translate() : runJob(translate)).then(async vtt => {
           stage = "cache_write";
           const temp = dest + "." + randomUUID() + ".tmp";
           await fs.writeFile(temp, vtt);

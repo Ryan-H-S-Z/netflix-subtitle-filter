@@ -3,6 +3,7 @@
 
   const parser = typeof module === "object" && module.exports
     ? require("./subtitle-parser.js") : root.NetflixSubtitleTools;
+  const config = typeof module === "object" && module.exports ? require("./config.js") : root.NetflixSubtitleConfig;
   const MAX_BYTES = 4 * 1024 * 1024;
   const MAX_CUES = 50000;
   const PARAMS = "http://www.w3.org/ns/ttml#parameter";
@@ -447,7 +448,7 @@
     });
   }
 
-  async function loadSecondary(video, { language, source = "auto", trackId, watchId, signal, onDiagnostic, allowImages = false } = {}) {
+  async function loadSecondary(video, { language, target, source = "auto", trackId, watchId, signal, onDiagnostic, allowImages = false } = {}) {
     const doc = video?.ownerDocument;
     const win = doc?.defaultView;
     watchId = String(watchId);
@@ -460,6 +461,15 @@
     const fail = code => { reason = code; try { onDiagnostic?.(code, code === "language_mismatch" ? mismatch : undefined); } catch {} return null; };
     if (!win || !valid()) return null;
     const meta = await describe(video, watchId, signal);
+    const traditional = !allowImages && !trackId && config.traditionalSource(meta.tracks || [], target);
+    if (traditional) {
+      // Pin the official text track even when the file only declares generic "zh".
+      const file = await loadSecondary(video, { language: traditional.language, trackId: traditional.id,
+        watchId, signal, onDiagnostic });
+      if (!valid() || !file) return null;
+      if (!sameLanguage(file.language, traditional.language)) return fail("language_mismatch");
+      return { ...file, language: "zh-hant" };
+    }
     const native = Array.from(video.textTracks || []).find(track => officialNative(track) && track.mode === "showing");
     const current = meta.currentLanguage || native?.language;
     const requested = language || source;

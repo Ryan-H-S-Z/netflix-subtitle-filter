@@ -287,3 +287,45 @@ test("admin film quotas isolate tokens, persist and count a watch ID once per us
   assert.equal(restored.concurrency(),3);
   await assert.rejects(restored.reserve("default","103"),/daily_limit/);
 });
+
+test("OpenCC preserves multiline timing and caches without a model key or film quota", async t => {
+  const cache = await fs.mkdtemp(path.join(os.tmpdir(), "subtitle-opencc-"));
+  const server = http.createServer(await handler({cache, token:"viewer", adminToken:"admin"}));
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await fs.rm(cache, {recursive:true, force:true});
+  });
+  const body = {...track, source:"zh-hant", target:"zh-hans",
+    rows:[[125,2300,"歡迎來到臺灣！\n這裡有一隻貓。"],[2500,3789,"電影開始了。"]]};
+  const base = "http://127.0.0.1:" + server.address().port + "/netflix-subtitles/";
+  const url = base + "v1/" + await files.filename(body);
+  const response = await fetch(url, {method:"POST",headers:{authorization:"Bearer viewer"},body:JSON.stringify(body)});
+  const expected = files.vtt(body, ["欢迎来到台湾！\n这里有一只猫。","电影开始了。"]);
+  assert.equal(await response.text(), expected);
+  assert.equal(await (await fetch(url)).text(), expected);
+  const settings = await fetch(base+"admin/settings", {headers:{authorization:"Bearer admin"}});
+  assert.equal((await settings.json()).users[0].used, 0);
+  await assert.rejects(fs.access(path.join(cache,"usage.json")), {code:"ENOENT"});
+});
+
+test("a personal API key cannot divert a Traditional Chinese conversion to OpenAI", async () => {
+  const vm = require("node:vm");
+  const context = vm.createContext({
+    URL, crypto, AbortSignal, TextEncoder, setInterval, clearInterval,
+    chrome:{runtime:{id:"extension"},storage:{
+      session:{get:async()=>({openaiTranslationKey:"personal",subtitleServiceToken:"viewer"})},
+      local:{get:async()=>({})}
+    }},
+    fetch:async()=>new Response(null,{status:404})
+  });
+  for (const name of ["config","subtitle-parser","translation-api","track-file","track-service"]) {
+    vm.runInContext(await fs.readFile(require.resolve("../src/"+name+".js"),"utf8"),context);
+  }
+  const url = "https://www.netflix.com/watch/123";
+  const sender = {id:"extension",frameId:0,url,tab:{id:1,url}};
+  const result = await context.NetflixTrackService({type:"NCH_TRACK_LOOKUP",
+    track:{...track,source:"zh-TW",target:"zh-hans"}},sender);
+  assert.equal(result.payer,"service");
+});

@@ -384,8 +384,9 @@
         || choices.find(option => config.matchOfficialLanguage([{ language: option.dataset.language }], language));
       target.value = (exact || byLanguage || choices[0])?.value || "";
       const official = optionDetails().kind === "official";
-      sourceRow.hidden = official;
-      start.textContent = official ? "加载官方字幕" : "开始 AI 整轨翻译";
+      const convert = config.traditionalSource(metadata.tracks || [], optionDetails().target);
+      sourceRow.hidden = official || Boolean(convert);
+      start.textContent = official ? "加载官方字幕" : convert ? "繁体转简体中文" : "开始 AI 整轨翻译";
     }
 
     function updatePickers() {
@@ -406,7 +407,8 @@
       ai.label = "AI 整轨翻译";
       for (const item of available) add(official, "official", item.language, item.label || item.language, item.id);
       for (const item of Object.values(config.LANGUAGES)) {
-        if (!config.matchOfficialLanguage(available, item.code)) add(ai, "ai", item.code, item.label);
+        if (config.traditionalSource(available, item.code)) add(official, "ai", item.code, "简体中文（繁体转换）");
+        else if (!config.matchOfficialLanguage(available, item.code)) add(ai, "ai", item.code, item.label);
       }
       if (official.children.length) target.append(official);
       if (ai.children.length) target.append(ai);

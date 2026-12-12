@@ -95,7 +95,7 @@
       const request = new AbortController();
       state.request = request;
       Promise.resolve().then(() => loadFile(state.video, {
-        track: state.track, source: state.source, language: state.requestedLanguage,
+        track: state.track, source: state.source, target: state.target, language: state.requestedLanguage,
         trackId: state.trackId, allowImages: state.kind === "official", watchId: state.watchId, signal: request.signal,
         onDiagnostic: (reason, detail) => {
           if (state === job && !request.signal.aborted) {
