@@ -58,6 +58,28 @@ video::cue(.nch-online-translation) {
   background: rgba(255, 255, 255, .15);
 }
 
+[data-nch-secondary-menu] button[data-nch-ai] {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .5em;
+}
+
+[data-nch-secondary-menu] button:not([data-nch-ai]) + button[data-nch-ai] {
+  margin-top: .3em;
+  border-top: 1px solid #ffffff30;
+}
+
+[data-nch-secondary-menu] button[data-nch-ai]::after {
+  content: "AI";
+  border: 1px solid #ffffff4d;
+  padding: .06em .35em;
+  border-radius: .35em;
+  color: #f2dfe4;
+  font-size: .72em;
+  font-weight: 600;
+}
+
 [data-nch-secondary-menu] button:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: -2px;

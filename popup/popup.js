@@ -6,7 +6,9 @@
   const rules = globalThis.NetflixSubtitleFilterRules;
   const catalog = globalThis.NetflixSubtitleCatalog;
   const filterEnabledInput = document.getElementById("filter-enabled");
-  const hideHomeBillboardInput = document.getElementById("hide-home-billboard");
+  const settingsFilterInput = document.getElementById("settings-filter-enabled");
+  const featureInputs = Array.from(document.querySelectorAll("[data-feature]"));
+  const features = { ...config.DEFAULT_SETTINGS };
   const hideUnsupportedInput = document.getElementById("hide-unsupported");
   const groupsContainer = document.getElementById("filter-groups");
   const addGroupButton = document.getElementById("add-group");
@@ -22,8 +24,8 @@
   const presetButtons = presets.map(([id]) => document.getElementById(id));
   const markUnsupported = document.getElementById("mark-unsupported");
   const openPlayerPanelButton = document.getElementById("open-player-panel");
+  const openQualityPanelButton = document.getElementById("open-quality-panel");
   const openOfficialCatalogButton = document.getElementById("open-official-catalog");
-  const showFloatingInput = document.getElementById("show-floating");
   const filterStateLabel = document.getElementById("filter-state-label");
   const status = document.getElementById("status");
   const uiLanguageSelect = document.getElementById("ui-language");
@@ -61,12 +63,14 @@
 
   let view = "player";
   let settingsReturnView = "player";
+  let featureReturnView = "settings";
   let navigated = false;
   let savedFilter = rules.normalizeFilter(rules.DEFAULT_CARD_FILTER);
 
   function showView(next, userAction = true) {
     if (userAction) navigated = true;
-    if (next === "settings" && view !== "settings") settingsReturnView = view;
+    if (next === "features") featureReturnView = view;
+    if (next === "settings" && view !== "settings" && view !== "features") settingsReturnView = view;
     if ((view === "custom" || (view === "settings" && settingsReturnView === "custom")) && ["library", "player", "style"].includes(next) && filterDraftDirty) {
       filterDraft = rules.normalizeFilter(savedFilter);
       filterEnabledInput.checked = filterDraft.enabled;
@@ -78,16 +82,22 @@
     for (const tab of document.querySelectorAll(".view-tabs button")) {
       tab.setAttribute("aria-pressed", String(tab.dataset.view === next || (tab.dataset.view === "library" && next === "custom")));
     }
-    for (const name of ["library", "player", "style", "custom", "settings"]) {
+    for (const name of ["library", "player", "style", "custom", "settings", "features"]) {
       document.getElementById(name + "-view").hidden = name !== next;
     }
     status.hidden = true;
+    if (next === "library") readFilterStatus();
+    if (next !== "player") clearTimeout(translationPoll);
+    else if (userAction && initialized) void inspectPlayer(false);
     document.documentElement.scrollTop = 0;
+    if (document.body) document.body.scrollTop = 0;
     if (userAction) document.querySelector?.("#" + next + "-view h1")?.focus();
   }
 
   for (const button of document.querySelectorAll("[data-view]")) {
-    button.addEventListener("click", () => showView(button.dataset.view));
+    button.addEventListener("click", () => {
+      showView(view === "features" ? featureReturnView : button.dataset.view);
+    });
   }
   document.getElementById("settings-button").addEventListener("click", () =>
     showView(view === "settings" ? settingsReturnView : "settings"));
@@ -112,16 +122,16 @@
     clearKeyButton.disabled = locked;
   }
 
-  async function sessionHasTranslationKey() {
+  async function hasCredential(name) {
     const session = chrome.storage.session;
-    if (typeof session.getKeys === "function") return (await session.getKeys()).includes(translationKeyName);
+    if (typeof session.getKeys === "function") return (await session.getKeys()).includes(name);
     // Older Chrome versions only support get(). The stored value stays in the trusted popup.
-    return Boolean((await session.get(translationKeyName))[translationKeyName]);
+    return Boolean((await session.get(name))[name]);
   }
 
   async function showStoredKeyStatus() {
     try {
-      const hasTranslationKey = await sessionHasTranslationKey();
+      const hasTranslationKey = await hasCredential(translationKeyName);
       clearKeyButton.hidden = !hasTranslationKey;
       setKeyStatus(hasTranslationKey ? "translationKeySaved" : "translationKeyEmpty");
     } catch {
@@ -188,7 +198,9 @@
     for (const element of document.querySelectorAll("[data-i18n-aria-label]")) {
       element.setAttribute("aria-label", t(element.dataset.i18nAriaLabel));
     }
+    updateFeatureCount();
     renderPair();
+    if (initialized) renderStyle();
     if (pickerSignature) setSubtitleChoices(subtitleChoice());
     renderTranslationState();
   }
@@ -239,7 +251,20 @@
     status.style.borderColor = isError ? "rgba(229, 9, 20, .3)" : "rgba(70, 199, 120, .23)";
   }
 
+  function updateFeatureCount() {
+    const count = featureInputs.filter(input => features[input.dataset.feature]).length + Number(savedFilter.enabled);
+    document.getElementById("feature-count").textContent = t("featureCount", { count, total: featureInputs.length + 1 });
+  }
+
+  function featureNotice(view, key) {
+    const button = document.getElementById(view + "-disabled");
+    button.hidden = !key;
+    if (key) document.getElementById(view + "-disabled-label").textContent = t("featureOff", { name: t(key) });
+  }
+
   function updateFilterStateLabel() {
+    settingsFilterInput.checked = savedFilter.enabled;
+    updateFeatureCount();
     filterStateLabel.textContent = filterDraftDirty
       ? t("statePending")
       : (filterEnabledInput.checked ? t("stateOn") : t("stateOff"));
@@ -268,7 +293,8 @@
     uiLanguageSelect.disabled = locked;
     filterEnabledInput.disabled = locked;
     hideUnsupportedInput.disabled = locked;
-    hideHomeBillboardInput.disabled = locked;
+    settingsFilterInput.disabled = locked;
+    for (const input of featureInputs) input.disabled = locked;
     presetButtons.forEach((button) => {
       button.disabled = locked;
     });
@@ -277,8 +303,10 @@
     preferredLanguageInputs.forEach((input) => {
       input.disabled = locked;
     });
-    showFloatingInput.disabled = locked;
-    openPlayerPanelButton.disabled = locked;
+    document.getElementById("local-import").hidden = !features.localSubtitlesEnabled;
+    openPlayerPanelButton.disabled = locked || !features.localSubtitlesEnabled;
+    openQualityPanelButton.hidden = !features.qualityEnabled;
+    openQualityPanelButton.disabled = locked || !features.qualityEnabled;
     openOfficialCatalogButton.disabled = locked;
 
     addGroupButton.disabled = locked
@@ -430,10 +458,14 @@
 
   function renderTranslationState() {
     const choice = subtitleChoice();
-    const active = translationState?.enabled === true;
-    const locked = !initialized || !translationState || translationActionPending;
+    const active = features.secondaryEnabled && translationState?.enabled === true;
+    const locked = !initialized || !features.secondaryEnabled || !translationState || translationActionPending;
     const official = choice.kind === "official";
     const convert = choice.kind === "ai" && config.traditionalSource(translationState?.available || [], choice.target);
+
+    const blocked = choice.kind === "ai" && !config.canGenerate(features, translationState?.available || [], choice.target);
+    featureNotice("player", !features.secondaryEnabled ? "translationSetup"
+      : blocked ? (convert ? "chineseConversion" : "aiTab") : "");
 
     translationTarget.hidden = variantLabel.hidden = !official || tracksInPicker.size < 2;
     const healthyJob = active && ["bulk_loading", "bulk_progress", "bulk_ready", "official_ready"].includes(translationState.status);
@@ -441,15 +473,15 @@
       ? choice.target === (translationState.language || translationState.target)
         && (!translationState.trackId || choice.trackId === translationState.trackId)
       : choice.target === translationState.target && choice.source === translationState.source);
-    translationAction.disabled = locked || !choice.kind || alreadyLoaded;
+    translationAction.disabled = locked || blocked || !choice.kind || alreadyLoaded;
     translationAction.dataset.i18n = official ? "translationLoadOfficial" : convert ? "simplifyChinese" : "translationStart";
     translationAction.textContent = t(translationAction.dataset.i18n);
     stopTranslation.hidden = !active;
     stopTranslation.disabled = locked || !active;
     translationTarget.disabled = locked;
-    translationSource.disabled = locked || official;
-    translationSource.hidden = sourceLabel.hidden = choice.kind !== "ai" || Boolean(convert);
-    translationAction.hidden = !choice.kind;
+    translationSource.disabled = locked || blocked || official;
+    translationSource.hidden = sourceLabel.hidden = blocked || choice.kind !== "ai" || Boolean(convert);
+    translationAction.hidden = blocked || !choice.kind || alreadyLoaded || translationMessage === "openWatchFirst";
 
     const fileError = active && translationState.status === "bulk_unavailable" && subtitleReadErrors[translationState.reason];
     const key = translationMessage || fileError || (active
@@ -459,17 +491,24 @@
         : translationState?.inventoryReady === false ? "translationCheckingTracks"
         : "trackLookupHint");
     const progress = !translationMessage && active && translationState.status === "bulk_progress" && translationState.total > 0;
-    translationRunStatus.hidden = !progress && key === "trackLookupHint";
+    const meter = document.getElementById("translation-progress");
+    meter.hidden = !progress;
+    if (progress) {
+      meter.max = translationState.total;
+      meter.value = translationState.done || 0;
+    }
+    document.getElementById("translation-body").hidden = !features.secondaryEnabled;
+    translationRunStatus.hidden = !features.secondaryEnabled || (blocked && !active)
+      || (!progress && ["trackLookupHint","translationChooseTarget","translationOfficialFree"].includes(key));
     translationRunStatus.textContent = progress
-      ? t(translationState.inFlight ? "translationBatches" : "translationProgress",
-        { done: translationState.done || 0, total: translationState.total, count: translationState.inFlight })
+      ? t("translationProgress", { done: translationState.done || 0, total: translationState.total })
       : key === "translationLanguageMismatch" && translationState.languageMismatch
         ? t("translationLanguagePair", translationState.languageMismatch) : t(key);
   }
 
   function scheduleTranslationPoll() {
     clearTimeout(translationPoll);
-    if (translationState && (translationState.enabled || !translationState.inventoryReady)) {
+    if (view === "player" && features.secondaryEnabled && translationState && (translationState.enabled || !translationState.inventoryReady)) {
       translationPoll = setTimeout(() => inspectPlayer(false), 1500);
     }
   }
@@ -483,6 +522,7 @@
   }
 
   async function inspectPlayer(initial) {
+    if (!features.secondaryEnabled) return;
     const revision = ++translationReadRevision;
     try {
       const tab = await getPlaybackTab();
@@ -547,7 +587,13 @@
           translationMessage = "translationOfficialFree";
           return;
         }
+        if (!config.canGenerate(features, latest.available || [], choice.target)) {
+          translationState = latest;
+          setSubtitleChoices(choice);
+          return;
+        }
       }
+      if (!features.secondaryEnabled) return;
       const response = await chrome.tabs.sendMessage(tab.id, {
         type: "NCH_SET_TRANSLATION", watchId: tab.watchId, enabled: !stopping, kind,
         target: choice.target || translationState.target, source: choice.source,
@@ -757,6 +803,7 @@
   function renderRuleSummary() {
     const signature = ruleSignature(filterDraft.groups);
     const preset = presets.find(([, , groups]) => ruleSignature(groups) === signature);
+    document.getElementById("rule-summary").hidden = preset !== undefined && presets.indexOf(preset) < 3;
     const expression = filterDraft.groups.map(group => group
       .map(code => languageLabel(code, true)).join(t("orWord"))).join(t("requiredTogether"));
     document.getElementById("rule-title").textContent = preset ? t(preset[1]) : t("custom");
@@ -774,7 +821,7 @@
       .join(t("andWord"));
   }
 
-  async function saveFilter(errorMessageKey) {
+  async function saveFilter(errorMessageKey, settingsToggle = false) {
     const operation = beginBusyOperation("save-filter");
     if (!operation) {
       return;
@@ -782,7 +829,8 @@
     applyFilterButton.textContent = t("saving");
     setStatus(t("savingStatus"));
     try {
-      const filterToSave = rules.normalizeFilter({
+      // A settings switch must not commit an unfinished custom rule.
+      const filterToSave = settingsToggle ? { ...savedFilter, enabled: settingsFilterInput.checked } : rules.normalizeFilter({
         ...filterDraft,
         enabled: filterEnabledInput.checked,
         showBadges: true,
@@ -790,8 +838,13 @@
       });
       await chrome.storage.sync.set({ cardFilter: filterToSave });
       savedFilter = filterToSave;
-      filterDraft = rules.normalizeFilter(filterToSave);
-      filterDraftDirty = false;
+      if (settingsToggle && filterDraftDirty) {
+        filterDraft.enabled = filterToSave.enabled;
+      } else {
+        filterDraft = rules.normalizeFilter(filterToSave);
+        filterDraftDirty = false;
+      }
+      filterEnabledInput.checked = filterToSave.enabled;
       updateFilterStateLabel();
 
       const active = await sendToActiveNetflix({ type: "NCH_APPLY_CARD_FILTER" });
@@ -808,13 +861,13 @@
       }
       return true;
     } catch (_error) {
-      if (view !== "custom") {
+      if (view !== "custom" && !settingsToggle) {
         filterDraft = rules.normalizeFilter(savedFilter);
         filterEnabledInput.checked = filterDraft.enabled;
         hideUnsupportedInput.checked = filterDraft.unsupportedMode === rules.UNSUPPORTED_MODE_HIDE;
         renderGroups();
       }
-      filterDraftDirty = view === "custom";
+      if (!settingsToggle) filterDraftDirty = view === "custom";
       updateFilterStateLabel();
       setStatus(t(errorMessageKey), true);
     } finally {
@@ -848,12 +901,14 @@
     if (await saveFilter("saveFailed")) showView("library");
   });
 
+  settingsFilterInput.addEventListener("change", () => saveFilter("toggleFailed", true));
+
   filterEnabledInput.addEventListener("change", () => {
     if (!initialized) {
       return;
     }
     updateFilterStateLabel();
-    saveFilter("toggleFailed");
+    return saveFilter("toggleFailed");
   });
 
   for (const input of [hideUnsupportedInput, markUnsupported]) {
@@ -955,41 +1010,52 @@
     });
   });
 
-  hideHomeBillboardInput.addEventListener("change", async () => {
-    const requestedValue = hideHomeBillboardInput.checked;
-    const operation = beginBusyOperation("home-billboard");
-    if (!operation) {
-      hideHomeBillboardInput.checked = !requestedValue;
-      return;
+  function applyFeatures(settings) {
+    let changed = false;
+    const previousSecondary = features.secondaryEnabled;
+    for (const input of featureInputs) {
+      const key = input.dataset.feature;
+      if (!(key in settings)) continue;
+      const enabled = settings[key] ?? config.DEFAULT_SETTINGS[key];
+      if (enabled !== features[key]) changed = true;
+      input.checked = features[key] = enabled;
     }
-    try {
-      await chrome.storage.sync.set({ hideHomeBillboard: requestedValue });
-      setStatus(t(requestedValue ? "homeBillboardHidden" : "homeBillboardShown"));
-    } catch (_error) {
-      hideHomeBillboardInput.checked = !requestedValue;
-      setStatus(t("saveFailed"), true);
-    } finally {
-      endBusyOperation(operation);
+    if (!initialized || !changed) return;
+    if (previousSecondary !== features.secondaryEnabled) {
+      clearTimeout(translationPoll);
+      translationReadRevision++;
+      translationState = null;
+      if (features.secondaryEnabled) void inspectPlayer(true);
     }
-  });
+    updateFeatureCount();
+    syncControlStates();
+    renderPair();
+    renderStyle();
+    renderTranslationState();
+  }
 
-  showFloatingInput.addEventListener("change", async () => {
-    const requestedValue = showFloatingInput.checked;
-    const operation = beginBusyOperation("floating-button");
-    if (!operation) {
-      showFloatingInput.checked = !requestedValue;
-      return;
-    }
-    try {
-      await chrome.storage.sync.set({ showFloatingButton: requestedValue });
-      setStatus(requestedValue ? t("floatingShown") : t("floatingHidden"));
-    } catch (_error) {
-      showFloatingInput.checked = !requestedValue;
-      setStatus(t("saveFailed"), true);
-    } finally {
-      endBusyOperation(operation);
-    }
-  });
+  for (const input of featureInputs) {
+    const key = input.dataset.feature;
+    input.addEventListener("change", async () => {
+      const change = { [key]: input.checked };
+      const operation = beginBusyOperation(key);
+      if (!operation) {
+        input.checked = features[key];
+        return;
+      }
+      try {
+        await chrome.storage.sync.set(change);
+        applyFeatures(change);
+        status.hidden = true;
+        if (key === "hideHomeBillboard") setStatus(t(input.checked ? "homeBillboardHidden" : "homeBillboardShown"));
+      } catch {
+        input.checked = features[key];
+        setStatus(t("saveFailed"), true);
+      } finally {
+        endBusyOperation(operation);
+      }
+    });
+  }
 
   async function openPlayerPanel(section) {
     try {
@@ -998,13 +1064,14 @@
         setStatus(t("openWatchFirst"), true);
         return;
       }
-      await chrome.tabs.sendMessage(tab.id, { type: "NCH_OPEN_PLAYER_PANEL", section });
+      await chrome.tabs.sendMessage(tab.id, { type: "NCH_OPEN_PLAYER_PANEL", section }, { frameId: 0 });
       window.close();
     } catch (_error) {
       setStatus(t("refreshWatchFirst"), true);
     }
   }
   openPlayerPanelButton.addEventListener("click", () => openPlayerPanel("file"));
+  openQualityPanelButton.addEventListener("click", () => openPlayerPanel("quality"));
 
   openOfficialCatalogButton.addEventListener("click", () => {
     openNetflixUrl(config.getFilterUrl(preferredLanguage)).catch(() => {
@@ -1017,6 +1084,9 @@
     ["secondarySubtitleLanguage", document.getElementById("secondary-language"), "stateOff"]
   ];
   const pair = {};
+  function canSelectLanguage(key) {
+    return initialized && (key === "primarySubtitleLanguage" ? features.autoSubtitlesEnabled : features.secondaryEnabled);
+  }
   function renderPair() {
     for (const [key, select, emptyLabel] of languagePickers) {
       select.replaceChildren();
@@ -1024,11 +1094,12 @@
       const codes = new Set([...languageList.map(language => language.code), ...(translationState?.available || []).map(track => track.language).filter(Boolean), ...(pair[key] ? [pair[key]] : [])]);
       for (const code of codes) addOption(select, code, languageLabel(code));
       select.value = pair[key] || "";
-      select.disabled = !initialized;
+      select.disabled = !canSelectLanguage(key);
     }
   }
   for (const [key, select] of languagePickers) {
     select.addEventListener("change", async () => {
+      if (!canSelectLanguage(key)) return;
       const value = select.value;
       select.disabled = true;
       try {
@@ -1038,7 +1109,7 @@
         renderTranslationState();
         if (playbackTab) void inspectPlayer(false);
       } catch { select.value = pair[key] || ""; setStatus(t("saveFailed"), true); }
-      finally { select.disabled = false; }
+      finally { select.disabled = !canSelectLanguage(key); }
     });
   }
   const styleKeys = ["translationPlacement", "translationOffset", "translationHorizontalOffset", "translationFontSize", "translationFontColor", "translationBackground"];
@@ -1050,16 +1121,20 @@
     ["smaller", "translationFontSize", -2, 16, 72], ["larger", "translationFontSize", 2, 16, 72]
   ];
   function renderStyle() {
+    const locked = !initialized || !features.secondaryEnabled || !features.subtitleStyleEnabled;
+    featureNotice("style", !features.secondaryEnabled ? "translationSetup" : !features.subtitleStyleEnabled ? "subStyle" : "");
+    document.getElementById("style-controls").hidden = !features.secondaryEnabled || !features.subtitleStyleEnabled;
     styleInput("size").textContent = style.translationFontSize + " px";
     styleInput("color").value = style.translationFontColor;
     styleInput("background").checked = style.translationBackground;
     styleInput("placement").value = style.translationPlacement;
-    for (const id of ["placement", "background", "color"]) styleInput(id).disabled = !initialized;
+    for (const id of ["placement", "background", "color"]) styleInput(id).disabled = locked;
     for (const [id, key, step, min, max] of styleSteps) {
-      styleInput(id).disabled = !initialized || (step < 0 ? style[key] <= min : style[key] >= max);
+      styleInput(id).disabled = locked || (step < 0 ? style[key] <= min : style[key] >= max);
     }
   }
   async function saveStyle(key, value) {
+    if (!initialized || !features.secondaryEnabled || !features.subtitleStyleEnabled) return;
     const old = style[key];
     style[key] = value;
     renderStyle();
@@ -1079,6 +1154,19 @@
   }
   chrome.storage.onChanged?.addListener((changes, area) => {
     if (area !== "sync") return;
+    if (initialized && changes.cardFilter && busyOperation?.name !== "save-filter") {
+      savedFilter = rules.normalizeFilter(changes.cardFilter.newValue);
+      if (!filterDraftDirty) {
+        filterDraft = rules.normalizeFilter(savedFilter);
+        filterEnabledInput.checked = filterDraft.enabled;
+        hideUnsupportedInput.checked = filterDraft.unsupportedMode === rules.UNSUPPORTED_MODE_HIDE;
+        renderGroups();
+      }
+      updateFilterStateLabel();
+    }
+    if (featureInputs.some(input => input.dataset.feature in changes)) {
+      applyFeatures(Object.fromEntries(Object.entries(changes).map(([key, change]) => [key, change.newValue])));
+    }
     if (styleKeys.some(key => key in changes)) {
       for (const key of styleKeys) if (key in changes) style[key] = changes[key].newValue ?? config.DEFAULT_SETTINGS[key];
       renderStyle();
@@ -1092,15 +1180,23 @@
   });
 
   const serviceForm = document.getElementById("service-token-form");
+  const clearToken = document.getElementById("clear-service-token");
+  hasCredential("subtitleServiceToken").then(saved => { clearToken.hidden = !saved; }).catch(() => {});
+  async function updateToken(value) {
+    try {
+      if (value) await chrome.storage.session.set({ subtitleServiceToken: value });
+      else await chrome.storage.session.remove("subtitleServiceToken");
+      document.getElementById("service-token").value = "";
+      clearToken.hidden = !value;
+      setStatus(t("serviceSaved"));
+    } catch { setStatus(t("saveFailed"), true); }
+  }
+  clearToken.addEventListener("click", () => updateToken(""));
   serviceForm.addEventListener("submit", async event => {
     event.preventDefault();
     const field = document.getElementById("service-token");
-    try {
-      if (field.value.trim()) await chrome.storage.session.set({ subtitleServiceToken: field.value.trim() });
-      else await chrome.storage.session.remove("subtitleServiceToken");
-      field.value = "";
-      setStatus(t("serviceSaved"));
-    } catch { setStatus(t("saveFailed"), true); }
+    if (!field.value.trim()) return field.focus();
+    await updateToken(field.value.trim());
   });
 
   const storageDefaults = {
@@ -1111,6 +1207,7 @@
 
   function finishInitialization(settings, loadFailed = false) {
     uiLanguage = uiI18n.normalizeUiLanguage(settings.uiLanguage);
+    applyFeatures(settings);
     for (const [key] of languagePickers) pair[key] = settings[key] || "";
     setSubtitleChoices({ source: settings.translationSource });
     uiLanguageSelect.value = uiLanguage;
@@ -1122,8 +1219,6 @@
     filterDraftDirty = false;
     updateFilterStateLabel();
     hideUnsupportedInput.checked = filterDraft.unsupportedMode === rules.UNSUPPORTED_MODE_HIDE;
-    showFloatingInput.checked = Boolean(settings.showFloatingButton);
-    hideHomeBillboardInput.checked = settings.hideHomeBillboard === true;
 
     const preferredInput = preferredLanguageInputs.find((input) => input.value === preferredLanguage);
     if (preferredInput) {
@@ -1143,10 +1238,14 @@
       return;
     }
 
+    renderTranslationState();
     void inspectPlayer(true);
+  }
+
+  function readFilterStatus() {
     const statusRevision = filterDraftRevision;
     sendToActiveNetflix({ type: "NCH_GET_CARD_FILTER_STATUS" }).then((filterStatus) => {
-      if (filterDraftRevision !== statusRevision) {
+      if (filterDraftRevision !== statusRevision || view !== "library") {
         return;
       }
       if (localizedFilterStatus(filterStatus)) {

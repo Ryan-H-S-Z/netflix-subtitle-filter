@@ -66,19 +66,33 @@
       return true;
     }
 
+    function needsDialogue(reason) {
+      return ["needs_dialogue", "target_unverified", "ambiguous_files"].includes(reason);
+    }
+
+    // The player's idle check must not inspect the DOM or retry a terminal error.
+    function nextProbe(state) {
+      if (state.request || (state.rows.length && !state.recheckSource) || state.error
+        || state.reason === "target_unverified_terminal" || now() < state.nextAttempt) return null;
+      if (!state.attempts || (state.assetReady && state.attempts < MAX_ASSET_ATTEMPTS)) return "asset";
+      if (needsDialogue(state.reason) && state.dialogueRetries < MAX_DIALOGUE_RETRIES) return "dialogue";
+      return state.track ? "native" : null;
+    }
+
+    function needsRetry() {
+      return Boolean(active && job && nextProbe(job));
+    }
+
     function probe(state) {
-      if (state.request || (state.rows.length && !state.recheckSource) || state.error || now() < state.nextAttempt) return;
-      const element = Array.from(state.video.querySelectorAll?.("track[src]") || [])
-        .find(node => state.track && node.track === state.track && node.readyState === 2);
+      const attempt = nextProbe(state);
+      if (!attempt) return;
+      const element = state.track && Array.from(state.video.querySelectorAll?.("track[src]") || [])
+        .find(node => node.track === state.track && node.readyState === 2);
       if (element && (state.kind === "official" || (state.video.duration > 0 && state.video.duration < 900))
         && install(state, element.track.cues, element.srclang || state.language)) return;
-      if (state.reason === "target_unverified_terminal") return;
-      const tryAsset = !state.attempts || (state.assetReady && state.attempts < MAX_ASSET_ATTEMPTS);
-      const needsDialogue = ["needs_dialogue", "target_unverified", "ambiguous_files"].includes(state.reason);
-      const tryDialogue = needsDialogue && state.dialogueRetries < MAX_DIALOGUE_RETRIES;
-      if (!tryAsset && !tryDialogue) return;
+      if (attempt === "native") return;
       const dialogue = getDialogue?.(state.video)?.text || "";
-      if (!tryAsset) {
+      if (attempt === "dialogue") {
         // A fresh primary cue signals a good time to borrow the target again.
         // Only the loader sees the borrowed track's dialogue and verifies it.
         if (!dialogue || dialogue === state.lastDialogue) {
@@ -101,7 +115,7 @@
           if (state === job && !request.signal.aborted) {
             // An empty inventory on this attempt does not invalidate a previously observed candidate.
             if (reason === "language_mismatch") state.languageMismatch = detail;
-            state.reason = needsDialogue && reason === "no_link" ? previousReason : reason;
+            state.reason = needsDialogue(previousReason) && reason === "no_link" ? previousReason : reason;
           }
         }
       })).then(file => {
@@ -112,6 +126,10 @@
         if (state.request === request) {
           state.request = null;
           state.nextAttempt = now() + 1000;
+          // Official tracks and failed reads have no translation stream to wake
+          // the renderer. Publish only after settling the request and retry delay.
+          if (active && state === job && !request.signal.aborted
+            && (state.kind === "official" || state.error || !state.rows.length || state.recheckSource)) onUpdate?.();
         }
       });
     }
@@ -332,7 +350,7 @@
     function noteAsset() {
       if (active && job && (!job.rows.length || job.recheckSource)) job.assetReady = true;
     }
-    return { update, noteAsset };
+    return { update, noteAsset, needsRetry };
   }
   return { createController };
 });

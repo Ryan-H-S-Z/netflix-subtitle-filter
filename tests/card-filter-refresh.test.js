@@ -34,6 +34,8 @@ function card(id, inReleaseRow) {
 async function openPage(path, cards, firstIds = [], {
   catalogService = () => null,
   storedLatest = () => ({ ok: true, generation: 0, snapshot: null }),
+  fetchLatest,
+  settings = {},
   groups = [["en"]],
   loadOtherLanguage = async () => []
 } = {}) {
@@ -42,6 +44,7 @@ async function openPage(path, cards, firstIds = [], {
   let nextIds = firstIds;
   let loads = 0;
   let snapshotRequests = 0;
+  let cancellations = 0;
   const frames = [];
   const timers = new Map();
   let nextTimer = 0;
@@ -74,7 +77,7 @@ async function openPage(path, cards, firstIds = [], {
   const window = {
     addEventListener(name, callback) { listener[name] = callback; },
     requestAnimationFrame(callback) { frames.push(callback); },
-    setInterval() {},
+    setInterval(callback, delay) { listener[delay] = callback; },
     setTimeout(callback, delay) {
       timers.set(++nextTimer, { callback, delay });
       return nextTimer;
@@ -104,8 +107,9 @@ async function openPage(path, cards, firstIds = [], {
     },
     NetflixSubtitleLatestCatalog: {
       ...latestCatalog,
-      fetchSnapshot: async document => {
+      fetchSnapshot: async (document, options) => {
         snapshotRequests++;
+        if (fetchLatest) return fetchLatest(options);
         if (!document.querySelector('[data-list-context="windowedNewReleases"]')) {
           latestCatalog.discoverLatestListId(document);
         }
@@ -114,10 +118,17 @@ async function openPage(path, cards, firstIds = [], {
     },
     chrome: {
       storage: {
-        sync: { get: async () => ({ cardFilter: filter }) },
+        sync: { get: async defaults => ({ ...defaults, cardFilter: filter, ...settings }) },
         onChanged: { addListener(callback) { listener.storage = callback; } }
       },
-      runtime: { sendMessage: async message => message.type === "NCH_CATALOG_SERVICE" ? catalogService(message.data) : storedLatest(message), onMessage: { addListener() {} } }
+      runtime: {
+        async sendMessage(message) {
+          if (message.type === "NCH_CATALOG_SERVICE") return catalogService(message.data);
+          if (message.type === "NCH_CANCEL_CATALOG_SERVICE") { cancellations++; return null; }
+          return storedLatest(message);
+        },
+        onMessage: { addListener() {} }
+      }
     },
     document, window, location, URL, AbortController, Date,
     MutationObserver: class { observe() {} disconnect() {} }
@@ -135,9 +146,13 @@ async function openPage(path, cards, firstIds = [], {
   }
   await settle();
   return {
+    location,
     get loads() { return loads; },
     get snapshots() { return snapshotRequests; },
+    get cancellations() { return cancellations; },
     addToRemoteCatalog(id) { nextIds = [...firstIds, id]; },
+    async navigate(path) { location.pathname = path; listener[700](); await settle(); },
+    async syncChange(changes) { listener.storage(changes, "sync"); await settle(); },
     async focus() { listener.focus?.(); await settle(); },
     async localChange(changes) { listener.storage(changes, "local"); await settle(); },
     settle,
@@ -364,16 +379,172 @@ test("a warm server filters distinct browse IDs without loading the full local c
   assert.equal(duplicate.dataset.nchCardFilterState,filterRules.MATCH);
 });
 
+test("an unavailable service or incomplete probe uses local filtering without sending any language indexes", async () => {
+  for (const reply of [null, { ok: true, times: { en: Date.now() } }]) {
+    const calls = [];
+    const ordinary = card("81000001", false);
+    const page = await openPage("/browse", [ordinary], ["81000001"], {
+      groups: [["en", "fr"]],
+      loadOtherLanguage: () => ["81000002"],
+      catalogService(data) {
+        calls.push(data.action);
+        return reply;
+      }
+    });
+    assert.equal(page.loads, 1);
+    assert.equal(ordinary.dataset.nchCardFilterState, filterRules.MATCH);
+    assert.deepEqual(calls, ["query"]);
+  }
+});
+
+test("a missing server catalog is populated whether it disappears before or after the probe", async () => {
+  for (const warm of [false, true]) {
+    const calls = [];
+    const ordinary = card("81000001", false);
+    const page = await openPage("/browse", [ordinary], ["81000001"], {
+      catalogService(data) {
+        calls.push(data);
+        if (data.action === "store") return { ok: true };
+        return warm && !data.cards.length ? { ok: true, times: { en: Date.now() } } : { missing: true };
+      }
+    });
+    await page.settle();
+    assert.equal(page.loads, 1);
+    assert.equal(ordinary.dataset.nchCardFilterState, filterRules.MATCH);
+    assert.deepEqual(calls.map(data => data.action), warm ? ["query", "query", "store"] : ["query", "store"]);
+    assert.equal(calls.at(-1).code, "en");
+    assert.deepEqual([...calls.at(-1).ids], ["81000001"]);
+  }
+});
+
+test("Latest filters immediately and skips a deferred upload after navigation to playback", async () => {
+  let finishProbe;
+  const calls = [];
+  const ordinary = card("81000001", false);
+  const page = await openPage("/latest", [ordinary], ["81000001"], {
+    catalogService(data) {
+      calls.push(data.action);
+      return new Promise(resolve => { finishProbe = resolve; });
+    }
+  });
+  assert.equal(ordinary.dataset.nchCardFilterState, filterRules.MATCH);
+  page.location.pathname = "/watch/81000001";
+  finishProbe({ missing: true });
+  await page.settle();
+  assert.deepEqual(calls, ["query"]);
+});
+
+test("disabling server tags supersedes a pending probe, and re-enabling restores remote filtering", async () => {
+  let finishProbe;
+  const calls = [];
+  const builtAt = Date.now();
+  const ordinary = card("81000001", false);
+  const page = await openPage("/browse", [ordinary], [], {
+    catalogService(data) {
+      calls.push(data.action);
+      if (calls.length === 1) return new Promise(resolve => { finishProbe = resolve; });
+      return { ok: true, times: { en: builtAt },
+        results: data.cards.map(() => ({ state: "match", matchedLanguages: ["en"] })) };
+    }
+  });
+  await page.syncChange({ serverCatalogEnabled: { newValue: false } });
+  assert.equal(page.cancellations, 1);
+  assert.equal(page.loads, 1);
+  assert.equal(ordinary.dataset.nchCardFilterState, filterRules.NO_MATCH);
+  finishProbe({ missing: true });
+  await page.settle();
+  assert.deepEqual(calls, ["query"]);
+  assert.equal(page.loads, 1);
+  await page.syncChange({ serverCatalogEnabled: { newValue: true } });
+  await page.settle();
+  assert.equal(ordinary.dataset.nchCardFilterState, filterRules.MATCH);
+  assert.deepEqual(calls, ["query", "query", "query"]);
+});
+
+test("navigating into playback cancels pending card requests and ignores late results", async () => {
+  const calls = [];
+  let finishBatch;
+  const page = await openPage("/browse", [card("81000001", false)], [], {
+    catalogService(data) {
+      calls.push(data.action);
+      if (!data.cards.length) return { ok: true, times: { en: Date.now() } };
+      return new Promise(resolve => { finishBatch = resolve; });
+    }
+  });
+  await page.navigate("/watch/81000001");
+  assert.equal(page.cancellations, 1);
+  finishBatch({ missing: true });
+  await page.settle();
+  assert.deepEqual(calls, ["query", "query"]);
+  assert.equal(page.loads, 0);
+});
+
+test("both switches off skip server and release checks while ordinary local catalogs stay active", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const id = "81000001";
+  const recent = card(id, true);
+  const calls = [];
+  const page = await openPage("/latest", [recent], [], {
+    settings: { serverCatalogEnabled: false, latestRefreshEnabled: false },
+    catalogService(data) { calls.push(data.action); },
+    storedLatest(message) {
+      calls.push(message.type);
+      return { ok: true, meta: { generation: 0 } };
+    }
+  });
+  await page.runTimers(1000);
+  assert.equal(page.snapshots, 0);
+  assert.equal(recent.dataset.nchCardFilterState, filterRules.NO_MATCH);
+  now += 60 * 60 * 1000 + 1;
+  await page.focus();
+  assert.equal(page.loads, 1, "the hourly release recheck is off");
+  const key = catalog.cacheRecordStorageKey(scope, "en", 0);
+  await page.localChange({ [key]: { newValue: englishRecord(id, now) } });
+  assert.equal(recent.dataset.nchCardFilterState, filterRules.MATCH);
+  now += config.MAX_CATALOG_AGE_MS + 1;
+  await page.focus();
+  assert.equal(page.loads, 2, "the ordinary daily refresh still runs");
+  assert.deepEqual(calls, ["NCH_GET_CATALOG_CACHE_META"]);
+});
+
+test("the release switch aborts a running snapshot and stops retries independently of server tagging", async () => {
+  const signals = [];
+  const calls = [];
+  const page = await openPage("/latest", [card("81000001", true)], [], {
+    settings: { serverCatalogEnabled: false },
+    catalogService(data) { calls.push(data.action); },
+    fetchLatest({ signal }) {
+      signals.push(signal);
+      return new Promise((resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    }
+  });
+  await page.runTimers(1000);
+  assert.equal(signals.length, 1);
+  await page.syncChange({ latestRefreshEnabled: { newValue: false } });
+  assert.equal(signals[0].aborted, true);
+  await page.runTimers(60_000);
+  assert.equal(signals.length, 1);
+  await page.syncChange({ latestRefreshEnabled: { newValue: true } });
+  await page.runTimers(1000);
+  assert.equal(signals.length, 2);
+  assert.deepEqual(calls, []);
+  await page.syncChange({ latestRefreshEnabled: { newValue: false } });
+});
+
 test("a failed server card query falls back to the existing catalog and playback sends no tag requests", async () => {
+  const calls = [];
   const ordinary = card("81000001", false);
   const page = await openPage("/browse", [ordinary], ["81000001"], {
     catalogService(data) {
+      calls.push(data.action);
       return data.cards?.length === 0 ? {ok:true,times:{en:Date.now()}} : null;
     }
   });
   await page.settle();
   assert.equal(page.loads,1);
   assert.equal(ordinary.dataset.nchCardFilterState,filterRules.MATCH);
+  assert.deepEqual(calls, ["query", "query"]);
   let requests = 0;
   await openPage("/watch/81000001", [], [], {catalogService() { requests++; }});
   assert.equal(requests,0);

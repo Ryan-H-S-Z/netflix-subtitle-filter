@@ -109,7 +109,7 @@ function createStorageArea(initial, failures, areaName) {
   };
 }
 
-function createBackgroundHarness({ local = {}, sync = {}, alarm = null } = {}) {
+function createBackgroundHarness({ local = {}, sync = {}, alarm = null, fetch } = {}) {
   const failures = new Map();
   const runtimeOnMessage = createEvent();
   const localArea = createStorageArea(local, failures, "local");
@@ -183,9 +183,9 @@ function createBackgroundHarness({ local = {}, sync = {}, alarm = null } = {}) {
     structuredClone,
     setTimeout,
     clearTimeout,
-    fetch: async () => {
+    fetch: fetch || (async () => {
       throw new Error("Unexpected fetch in background protocol test");
-    },
+    }),
     chrome,
     console
   });
@@ -202,12 +202,12 @@ function createBackgroundHarness({ local = {}, sync = {}, alarm = null } = {}) {
     { filename: path.join(projectRoot, "src/background.js") }
   );
 
-  async function sendMessage(message) {
+  async function sendMessage(message, sender = {}) {
     const listener = runtimeOnMessage.listeners[0];
     assert.equal(typeof listener, "function", "background must register onMessage");
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error(`No response for ${message.type}`)), 1000);
-      const keepChannelOpen = listener(message, {}, (response) => {
+      const keepChannelOpen = listener(message, sender, (response) => {
         clearTimeout(timeout);
         resolve(clone(response));
       });
@@ -229,6 +229,63 @@ function createBackgroundHarness({ local = {}, sync = {}, alarm = null } = {}) {
     sendMessage
   };
 }
+
+test("catalog cancellation is per document, while switching off aborts all catalog requests", async () => {
+  const signals = [];
+  const { chrome, sendMessage } = createBackgroundHarness({
+    fetch(url, { signal }) {
+      signals.push(signal);
+      if (signals.length > 2) return Response.json({ missing: true });
+      return new Promise((resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    }
+  });
+  chrome.runtime.id = "extension";
+  let reads = 0;
+  chrome.storage.sync.get = async () => { reads++; return {}; };
+  chrome.storage.session = { async get() { return { subtitleServiceToken: "fixture-token" }; } };
+  const sender = { id: chrome.runtime.id, frameId: 0, url: "https://www.netflix.com/browse", documentId: "first" };
+  const message = { type: "NCH_CATALOG_SERVICE", data: { action: "query", cards: [] } };
+  const first = sendMessage(message, sender);
+  const second = sendMessage(message, { ...sender, documentId: "second" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(signals.length, 2);
+  chrome.runtime.onMessage.dispatch({ type: "NCH_CANCEL_CATALOG_SERVICE" }, sender, () => {});
+  assert.equal(signals[0].aborted, true);
+  assert.equal(signals[1].aborted, false);
+  assert.equal(await first, null);
+  chrome.storage.onChanged.dispatch({ serverCatalogEnabled: { newValue: false } }, "sync");
+  assert.equal(signals[1].aborted, true);
+  assert.equal(await second, null);
+  assert.equal(await sendMessage(message, sender), null);
+  assert.equal(signals.length, 2);
+  chrome.storage.onChanged.dispatch({ serverCatalogEnabled: { newValue: true } }, "sync");
+  assert.deepEqual(await sendMessage(message, sender), { missing: true });
+  assert.equal(signals.length, 3);
+  assert.equal(reads, 1);
+});
+
+test("a disabled catalog service skips token access and does not send stale work after a toggle", async () => {
+  let requests = 0;
+  let finishRead;
+  const { chrome, sendMessage } = createBackgroundHarness({
+    sync: { serverCatalogEnabled: false },
+    fetch() { requests++; return Response.json({ missing: true }); }
+  });
+  chrome.runtime.id = "extension";
+  chrome.storage.session = { get: () => new Promise(resolve => { finishRead = resolve; }) };
+  const sender = { id: chrome.runtime.id, frameId: 0, url: "https://www.netflix.com/browse", documentId: "first" };
+  const message = { type: "NCH_CATALOG_SERVICE", data: { action: "store" } };
+  assert.equal(await sendMessage(message, sender), null);
+  assert.equal(finishRead, undefined);
+  chrome.storage.onChanged.dispatch({ serverCatalogEnabled: { newValue: true } }, "sync");
+  const pending = sendMessage(message, sender);
+  await new Promise(resolve => setImmediate(resolve));
+  chrome.storage.onChanged.dispatch({ serverCatalogEnabled: { newValue: false } }, "sync");
+  chrome.storage.onChanged.dispatch({ serverCatalogEnabled: { newValue: true } }, "sync");
+  finishRead({ subtitleServiceToken: "fixture-token" });
+  assert.equal(await pending, null);
+  assert.equal(requests, 0);
+});
 
 function leaseMessage(type) {
   const scope = "TH-profile-locale";

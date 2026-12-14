@@ -59,6 +59,17 @@
 
   const DEFAULT_SETTINGS = Object.freeze({
     preferredLanguage: "zh-hant",
+    secondaryEnabled: true,
+    autoSubtitlesEnabled: true,
+    aiTranslationEnabled: true,
+    chineseConversionEnabled: true,
+    subtitleStyleEnabled: true,
+    subtitleMenuEnabled: true,
+    shortcutsEnabled: true,
+    localSubtitlesEnabled: true,
+    qualityEnabled: true,
+    serverCatalogEnabled: true,
+    latestRefreshEnabled: true,
     showFloatingButton: true,
     hideHomeBillboard: false,
     subtitleEncoding: "auto",
@@ -116,6 +127,14 @@
   function traditionalSource(tracks, target) {
     if (target !== "zh-hans" || matchOfficialLanguage(tracks, target)) return;
     return matchOfficialLanguage(tracks.filter(track => !track.isImageBased), "zh-hant");
+  }
+
+  // Disabling conversion must never turn a free conversion into a paid job.
+  function canGenerate(settings, tracks, target) {
+    if (settings.secondaryEnabled === false) return false;
+    return traditionalSource(tracks, target)
+      ? settings.chineseConversionEnabled !== false
+      : settings.aiTranslationEnabled !== false;
   }
 
   function getLanguage(code) {
@@ -193,6 +212,7 @@
     getLanguage,
     matchOfficialLanguage,
     traditionalSource,
+    canGenerate,
     getFilterUrl,
     isNetflixUrl,
     isCardFilterPath,

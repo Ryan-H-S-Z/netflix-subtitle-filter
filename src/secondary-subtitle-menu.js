@@ -9,9 +9,9 @@
   const menuSelector = '[data-uia="selector-audio-subtitle"]';
   const subtitleRow = '[data-uia^="subtitle-item-"]';
   const labels = {
-    en: { convert: "Convert Traditional to Simplified Chinese", heading: "Second subtitles", off: "Off", ai: "AI full-track translation", billing: "Uses your OpenAI API key and is billed by usage." },
-    hans: { convert: "繁体转简体中文", heading: "第二字幕", off: "关闭", ai: "AI 整轨翻译", billing: "使用你的 OpenAI API 密钥，按用量计费。" },
-    hant: { convert: "繁體轉簡體中文", heading: "第二字幕", off: "關閉", ai: "AI 整軌翻譯", billing: "使用你的 OpenAI API 金鑰，按用量計費。" }
+    en: { convert: "Simplified Chinese (converted)", heading: "Second subtitles", off: "Off", ai: "AI translation", billing: "New translations use service credit or your OpenAI key." },
+    hans: { convert: "繁体转简体", heading: "第二字幕", off: "关闭", ai: "AI 翻译", billing: "生成新译文会使用服务额度或个人 OpenAI 密钥。" },
+    hant: { convert: "繁體轉簡體", heading: "第二字幕", off: "關閉", ai: "AI 翻譯", billing: "產生新譯文會使用服務額度或個人 OpenAI 金鑰。" }
   };
 
   function menuLabels(locale) {
@@ -19,7 +19,7 @@
     return /hant|tw|hk|mo/i.test(locale) ? labels.hant : labels.hans;
   }
 
-  function listChoices(available, inventoryReady, locale) {
+  function listChoices(available, inventoryReady, locale, settings) {
     const copy = menuLabels(locale);
     const choices = [{ kind: "off", label: copy.off }];
     for (const track of available) {
@@ -30,9 +30,10 @@
     let names;
     try { names = new Intl.DisplayNames([locale], { type: "language" }); } catch { /* Use the configured label. */ }
     for (const { code, label } of Object.values(config.LANGUAGES)) {
-      if (config.matchOfficialLanguage(available, code)) continue;
+      if (config.matchOfficialLanguage(available, code) || !config.canGenerate(settings, available, code)) continue;
       const name = names?.of(code) || label;
-      choices.push({ kind: "ai", target: code, label: config.traditionalSource(available, code) ? copy.convert : copy.ai + " · " + name });
+      const convert = Boolean(config.traditionalSource(available, code));
+      choices.push({ kind: "ai", target: code, label: convert ? copy.convert : name, billed: !convert });
     }
     return choices;
   }
@@ -90,20 +91,24 @@
       sibling.after(column);
     }
 
-    function buildOptions(available, ready, locale) {
+    function buildOptions(available, ready, locale, settings) {
       const oldFocus = choices[buttons.indexOf(doc.activeElement)];
       const copy = menuLabels(locale);
       heading.textContent = copy.heading;
       list.setAttribute("aria-label", copy.heading);
-      choices = listChoices(available, ready, locale);
-      buttons = choices.map(({ kind, target, trackId, label }, index) => {
+      choices = listChoices(available, ready, locale, settings);
+      buttons = choices.map(({ kind, target, trackId, label, billed }, index) => {
         const button = doc.createElement("button");
         button.type = "button";
         button.setAttribute("role", "option");
         button.setAttribute("aria-selected", "false");
         button.tabIndex = -1;
         button.textContent = label;
-        if (kind === "ai" && label !== copy.convert) button.title = copy.billing;
+        if (billed) {
+          button.dataset.nchAi = "";
+          button.setAttribute("aria-label", label + " · " + copy.ai);
+          button.title = copy.billing;
+        }
         button.addEventListener("focus", () => moveTabStop(index));
         button.addEventListener("click", event => {
           event.stopPropagation();
@@ -140,10 +145,10 @@
       const state = getState();
       const available = state.available || [];
       const locale = state.locale || doc.documentElement.lang || "en";
-      const next = JSON.stringify([locale, state.inventoryReady, available.map(item => [item.language, item.label, item.id])]);
+      const next = JSON.stringify([locale, state.inventoryReady, state.aiTranslationEnabled, state.chineseConversionEnabled, available.map(item => [item.language, item.label, item.id])]);
       if (signature !== next) {
         signature = next;
-        buildOptions(available, state.inventoryReady, locale);
+        buildOptions(available, state.inventoryReady, locale, state);
       }
       const kind = state.enabled === false ? "off" : state.kind;
       const trackId = String(state.trackId ?? "");

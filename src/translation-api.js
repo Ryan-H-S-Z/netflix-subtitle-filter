@@ -206,6 +206,8 @@
       if (!await chrome.permissions.contains({ origins: [`${API_ORIGIN}/*`] })) {
         return { ok: false, error: "permission" };
       }
+      const settings = await chrome.storage.sync.get(["secondaryEnabled","aiTranslationEnabled"]);
+      if (settings.secondaryEnabled === false || settings.aiTranslationEnabled === false) return {ok:false, error:"cancelled"};
       return await requestTranslations(openaiTranslationKey.trim(), message);
     } finally {
       activeRequests--;

@@ -85,7 +85,7 @@ test("extension worker validates the timeline and reuses remote files offline",a
   const context = vm.createContext({
     URL,crypto,AbortSignal,TextEncoder,setInterval,clearInterval,chrome:{
       runtime:{id:"extension"},
-      storage:{session:{get:async()=>({})},local:{
+      storage:{sync:{get:async()=>({})},session:{get:async()=>({})},local:{
         get:async key=>({[key]:cache.get(key)}),set:async values=>Object.entries(values).forEach(([k,v])=>cache.set(k,v))
       }}
     },
@@ -234,7 +234,7 @@ test("worker decodes split UTF-8 progress frames before caching the complete VTT
   const context = vm.createContext({
     URL, crypto, AbortSignal, TextEncoder, TextDecoder, setInterval, clearInterval,
     chrome:{runtime:{id:"ext"},storage:{
-      session:{get:async()=>({subtitleServiceToken:"test"})},
+      sync:{get:async()=>({})},session:{get:async()=>({subtitleServiceToken:"test"})},
       local:{get:async()=>({}),set:async values=>Object.entries(values).forEach(([k,v])=>cache.set(k,v))}
     }},
     fetch:async (url, options)=>{
@@ -315,7 +315,7 @@ test("a personal API key cannot divert a Traditional Chinese conversion to OpenA
   const context = vm.createContext({
     URL, crypto, AbortSignal, TextEncoder, setInterval, clearInterval,
     chrome:{runtime:{id:"extension"},storage:{
-      session:{get:async()=>({openaiTranslationKey:"personal",subtitleServiceToken:"viewer"})},
+      sync:{get:async()=>({})},session:{get:async()=>({openaiTranslationKey:"personal",subtitleServiceToken:"viewer"})},
       local:{get:async()=>({})}
     }},
     fetch:async()=>new Response(null,{status:404})
@@ -360,4 +360,41 @@ test("catalog filtering persists, checks tokens and isolates regions and users",
   assert.equal((await (await post({...query,scope:"US-abc-123"})).json()).missing,true);
   const {token} = await (await post({action:"create",name:"other",limit:null},"admin","admin/settings")).json();
   assert.equal((await (await post(query,token)).json()).missing,true);
+});
+
+test("worker switches block disabled submissions and cancel personal key requests mid-batch", async () => {
+  const vm = require("node:vm");
+  let change, requestSignal, began;
+  const start = new Promise(resolve => { began = resolve; });
+  const settings = {aiTranslationEnabled:false, chineseConversionEnabled:false};
+  const context = vm.createContext({
+    URL,crypto,AbortController,AbortSignal,TextEncoder,TextDecoder,setTimeout,clearTimeout,setInterval,clearInterval,
+    chrome:{runtime:{id:"extension"},permissions:{contains:async()=>true},storage:{
+      sync:{get:async()=>settings},onChanged:{addListener(fn){change = fn;}},
+      session:{get:async()=>({openaiTranslationKey:"test",subtitleServiceToken:"test"})},
+      local:{get:async()=>({})}
+    }},
+    fetch:async (url,{signal})=>{
+      requestSignal = signal;
+      began();
+      return new Promise((resolve,reject) => signal.addEventListener("abort",()=>reject(signal.reason)));
+    }
+  });
+  for (const name of ["config","subtitle-parser","translation-api","track-file","track-service"]) {
+    vm.runInContext(await fs.readFile(require.resolve("../src/"+name+".js"),"utf8"),context);
+  }
+  const url = "https://www.netflix.com/watch/123";
+  const sender = {id:"extension",frameId:0,url,tab:{id:1,url}};
+  const request = {type:"NCH_TRACK_GENERATE",track,payer:"personal"};
+  assert.equal((await context.NetflixTrackService(request,sender)).error,"cancelled");
+  settings.aiTranslationEnabled = true;
+  assert.equal((await context.NetflixTrackService({...request,track:{...track,source:"zh-hant",target:"zh-hans"}},sender)).error,"cancelled");
+  assert.equal(requestSignal,undefined);
+  const task = context.NetflixTrackService(request,sender);
+  await start;
+  change({chineseConversionEnabled:{newValue:false}},"sync");
+  assert.equal(requestSignal.aborted,false);
+  change({aiTranslationEnabled:{newValue:false}},"sync");
+  assert.equal(requestSignal.aborted,true);
+  assert.equal((await task).error,"cancelled");
 });

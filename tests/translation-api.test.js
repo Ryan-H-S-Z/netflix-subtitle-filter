@@ -41,6 +41,7 @@ function worker({ key = "fixture-key", permitted = true, fetch, timeout } = {}) 
     },
     permissions: { async contains(value) { permissionReads.push(structuredClone(value)); return permitted; } },
     storage: {
+      sync: { async get() { return {}; } },
       session: { async get(name) { keyReads.push(name); return { openaiTranslationKey: key }; } },
       local: { async get() { return { nchCatalogCacheV1: { version: 2, generation: 1 } }; } }
     }

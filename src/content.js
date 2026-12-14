@@ -13,6 +13,7 @@
 
   const state = {
     settings: { ...config.DEFAULT_SETTINGS },
+    settingsLoaded: false,
     cues: [],
     fileName: "",
     format: "",
@@ -21,6 +22,7 @@
     loadedVideoId: null,
     lastFileBuffer: null,
     lastFileName: "",
+    importRevision: 0,
     maxCueDuration: 0,
     lastRenderedText: "",
     panelOpen: false,
@@ -77,137 +79,171 @@
       .translation-layer { bottom: auto; right: auto; }
       .translation-layer .subtitle-text { font-size: var(--translation-size, 30px); color: var(--translation-color, white);
         background: var(--translation-background, rgba(0, 0, 0, .68)); max-width: 100%; }
-      .translation-controls { border-bottom: 1px solid rgba(255,255,255,.14); margin-bottom: 14px; padding-bottom: 12px; }
-      .translation-controls input[type="range"] { accent-color: #e50914; min-width: 0; width: 115px; }
-      .translation-controls .translation-status { color: #d9d9d9; margin: 8px 0 0; }
-
       .toolbar {
-        bottom: 18px;
-        display: flex;
-        filter: drop-shadow(0 9px 24px rgba(0, 0, 0, .45));
-        gap: 7px;
-        pointer-events: auto;
+        --red: #da263b;
+        --muted: #bbbabe;
+        --line: #37373c;
+        --control: #303035;
         position: fixed;
         right: 18px;
+        bottom: 18px;
         z-index: 30;
-      }
-
-      .toolbar.is-collapsed { gap: 0; }
-
-      .pill {
+        display: flex;
         align-items: center;
-        background: rgba(20, 20, 20, .94);
-        border: 1px solid rgba(255, 255, 255, .18);
-        border-radius: 999px;
-        color: #fff;
-        cursor: pointer;
-        display: inline-flex;
-        gap: 7px;
-        min-height: 42px;
-        padding: 0 15px;
-        transition: background .16s ease, border-color .16s ease, transform .16s ease;
+        color-scheme: dark;
+        color: #faf8f6;
+        font: 13px/1.45 Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+        background: rgba(25,25,28,.95);
+        border: 1px solid rgba(255,255,255,.18);
+        border-radius: 22px;
+        box-shadow: 0 4px 16px #0005;
+        pointer-events: auto;
       }
-
-      .pill:hover { background: #272727; border-color: rgba(255, 255, 255, .34); transform: translateY(-1px); }
-      .pill:focus-visible, .panel button:focus-visible, .panel select:focus-visible, .panel input:focus-visible {
-        outline: 3px solid rgba(229, 9, 20, .45);
-        outline-offset: 2px;
+      .pill {
+        background: transparent;
+        color: inherit;
+        cursor: pointer;
+        padding: 0;
+        height: 38px;
+        border-radius: 20px;
       }
       .pill.primary {
-        background: #e50914;
-        border-color: #e50914;
-        font-weight: 750;
-        max-width: 240px;
-        overflow: hidden;
+        padding-left: 15px;
+        max-width: 190px;
         white-space: nowrap;
-        transition:
-          background .16s ease,
-          border-color .16s ease,
-          border-width .22s ease,
-          max-width .22s ease,
-          opacity .16s ease,
-          padding .22s ease,
-          transform .16s ease,
-          visibility 0s linear;
+        font-weight: 600;
+        overflow: hidden;
+        transition: max-width .16s, opacity .16s, padding .16s;
       }
-      .pill.primary:hover { background: #f31a25; }
       .toolbar.is-collapsed .pill.primary {
-        border-left-width: 0;
-        border-right-width: 0;
         max-width: 0;
+        padding: 0;
         opacity: 0;
-        padding-left: 0;
-        padding-right: 0;
         pointer-events: none;
-        transform: translateX(8px);
         visibility: hidden;
-        transition:
-          background .16s ease,
-          border-color .16s ease,
-          border-width .22s ease,
-          max-width .22s ease,
-          opacity .16s ease,
-          padding .22s ease,
-          transform .16s ease,
-          visibility 0s linear .22s;
       }
-      .pill.icon { justify-content: center; padding: 0; width: 42px; }
-      .pill svg { height: 18px; width: 18px; }
+      .pill.icon { display: grid; place-items: center; width: 38px; }
+      .pill svg { width: 21px; height: 21px; }
+      .pill:hover, .pill[aria-expanded="true"] { color: #ff8998; }
+      .toolbar :focus-visible, .file-label:focus-within { outline: 2px solid #ff9da9; outline-offset: 2px; }
 
       .panel {
-        background: rgba(18, 18, 18, .98);
-        border: 1px solid rgba(255, 255, 255, .16);
-        border-radius: 16px;
-        bottom: 52px;
-        box-shadow: 0 20px 60px rgba(0, 0, 0, .62);
-        color: #fff;
-        max-height: calc(100dvh - 84px);
-        overflow-y: auto;
-        padding: 18px;
         position: absolute;
-        right: 0;
-        width: min(352px, calc(100vw - 28px));
+        bottom: 48px;
+        right: -1px;
+        width: min(328px, calc(100vw - 24px));
+        max-height: calc(100dvh - 88px);
+        padding: 3px 16px;
+        overflow: auto;
+        overscroll-behavior: contain;
+        background: #1b1b1e;
+        border: 1px solid #424246;
+        border-radius: 15px;
+        box-shadow: 0 12px 38px #0007;
       }
-
-      .panel h2 { font-size: 17px; line-height: 1.25; margin: 0 0 7px; }
-      .panel p { color: #b9b9b9; font-size: 12px; line-height: 1.55; margin: 0 0 14px; }
-      .panel .privacy { color: #8fd7a8; margin-top: 10px; }
-      .panel-section + .panel-section { border-top: 1px solid rgba(255, 255, 255, .1); margin-top: 14px; padding-top: 14px; }
-      .field-label { color: #d9d9d9; display: block; font-size: 12px; margin: 0 0 7px; }
-      .row { align-items: center; display: flex; gap: 8px; margin-top: 10px; }
-      .row.spread { justify-content: space-between; }
-      .row.wrap { flex-wrap: wrap; }
-
-      .panel button, .file-label, .panel select {
-        background: #303030;
-        border: 1px solid rgba(255, 255, 255, .14);
-        border-radius: 9px;
-        color: #fff;
+      .panel details { min-width: 0; }
+      .panel details:not([hidden]) ~ details, #watch-controls:not([hidden]) + details { border-top: 1px solid var(--line); }
+      .panel summary {
+        list-style: none;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 0 -7px;
+        padding: 0 7px;
+        min-height: 46px;
+        font-size: 14px;
+        font-weight: 600;
         cursor: pointer;
-        min-height: 36px;
-        padding: 7px 11px;
+        border-radius: 4px;
       }
-      .panel button:hover, .file-label:hover, .panel select:hover { background: #3b3b3b; }
-      .panel button.accent, .file-label.accent { background: #e50914; border-color: #e50914; font-weight: 700; }
-      .panel button.wide, .file-label.wide { display: flex; justify-content: center; width: 100%; }
-      .panel button.danger { color: #ff9ca2; }
-      .panel button.active { background: #fff; color: #141414; font-weight: 750; }
-      .panel select { min-width: 128px; }
-      .file-label { position: relative; }
-      .file-label input {
-        height: 1px;
-        left: 50%;
-        opacity: 0;
-        position: absolute;
-        top: 50%;
-        width: 1px;
+      .panel summary::-webkit-details-marker { display: none; }
+      .panel summary:focus-visible { outline: 1px solid #ac6670; outline-offset: -3px; border-radius: 10px; }
+      .panel summary::after {
+        content: "";
+        width: 6px;
+        height: 6px;
+        flex: none;
+        margin: 0 3px 0 auto;
+        border: solid var(--muted);
+        border-width: 0 1.6px 1.6px 0;
+        transform: rotate(-45deg);
       }
-      .file-label:focus-within { outline: 3px solid rgba(229, 9, 20, .45); outline-offset: 2px; }
-      .value { color: #fff; font-size: 12px; min-width: 52px; text-align: center; }
-      .file-status { color: #ddd; font-size: 12px; line-height: 1.4; margin-top: 9px; overflow-wrap: anywhere; }
-
-      .switch { align-items: center; cursor: pointer; display: flex; gap: 9px; }
-      .switch input { accent-color: #e50914; height: 17px; width: 17px; }
+      .panel details[open] summary::after { transform: rotate(45deg); margin-bottom: 3px; }
+      .panel summary svg {
+        width: 19px;
+        height: 19px;
+        flex: none;
+        fill: none;
+        stroke: #c6c6cb;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .panel details[open] summary svg, .panel summary:hover svg { stroke: #ff6479; }
+      .panel summary:hover { color: #ffb2bc; }
+      .panel summary small {
+        margin-left: auto;
+        font-weight: 400;
+        font-size: 12px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        max-width: 53%;
+        color: var(--muted);
+      }
+      .panel summary:has(small)::after { margin-left: 3px; }
+      #nch-style[open] summary small, #nch-secondary[open]:not([data-draft="true"]) summary small,
+      #local-controls[open]:has(#remove-subtitles:not([hidden])) summary small { visibility: hidden; }
+      .group-body { display: grid; gap: 9px; padding: 1px 0 15px; }
+      .field { display: grid; grid-template-columns: 69px minmax(0,1fr); align-items: center; gap: 8px; }
+      .field label, .control-row > span { color: #dfdfe3; }
+      .actions, .control-row, .stepper { display: flex; align-items: center; gap: 8px; }
+      .control-row { justify-content: space-between; min-height: 30px; }
+      .actions > :first-child { flex: 1; }
+      .subtitle-actions { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 8px; }
+      #nch-translate-stop { grid-area: 1 / 2; }
+      .subtitle-actions:has(#nch-translate-stop[hidden]) #nch-translate-start,
+      .translation-status { grid-column: 1 / -1; }
+      #nch-translate-start[hidden] ~ .translation-status { grid-area: 1 / 1; }
+      .panel button, .file-label, .panel select {
+        min-width: 0;
+        min-height: 34px;
+        padding: 6px 10px;
+        color: inherit;
+        background: var(--control);
+        border: 1px solid transparent;
+        border-radius: 8px;
+        cursor: pointer;
+      }
+      .panel select { width: 100%; border-color: #404045; text-overflow: ellipsis; }
+      .panel button:not(:disabled):hover, .file-label:hover, .panel select:not(:disabled):hover { background: #404046; }
+      .panel :disabled { opacity: .55; cursor: default; }
+      .panel button.accent, .file-label { background: var(--red); font-weight: 600; }
+      .panel button.accent:not(:disabled):hover, .file-label:hover { background: #ef3048; }
+      .panel button.danger { color: #ffabb5; }
+      .panel p, .file-status, .panel a, .control-row small {
+        margin: 0;
+        font-size: 12px;
+        color: var(--muted);
+        overflow-wrap: anywhere;
+      }
+      .panel p:empty { display: none; }
+      .panel a { justify-self: start; color: #e4e4e9; text-underline-offset: 3px; }
+      .panel p[data-error="true"] { color: #ffa0af; }
+      .panel input { margin: 0; accent-color: var(--red); cursor: pointer; }
+      .panel input[type="range"] { min-width: 0; width: 100%; }
+      .slider { display: grid; grid-template-columns: 1fr 43px; align-items: center; gap: 9px; min-height: 26px; }
+      .value { font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; }
+      .file-label { position: relative; display: grid; place-items: center; }
+      .file-label input { clip-path: inset(50%); position: absolute; width: 1px; height: 1px; }
+      .stepper { gap: 0; background: var(--control); border-radius: 8px; }
+      .stepper button { min-height: 31px; width: 36px; padding: 0; font-size: 16px; }
+      .stepper .value { display: block; width: 68px; font-size: 12px; text-align: center; }
+      .switch { cursor: pointer; }
+      .switch input { appearance: none; width: 32px; height: 19px; border-radius: 12px; background: #646469; padding: 3px; }
+      .switch input::before { content: ""; display: block; width: 13px; height: 13px; border-radius: 50%; background: white; }
+      .switch input:checked { background: var(--red); }
+      .switch input:checked::before { transform: translateX(13px); }
 
       .toast {
         background: rgba(16, 16, 16, .96);
@@ -231,6 +267,13 @@
         .subtitle-text { font-size: min(var(--nch-subtitle-size, 38px), 7vw); }
       }
 
+      @media (max-height: 570px) {
+        .toolbar { bottom: 10px; }
+        .panel { max-height: calc(100dvh - 74px); }
+        .panel summary { min-height: 39px; }
+        .group-body { gap: 6px; padding-bottom: 11px; }
+      }
+
       @media (prefers-reduced-motion: reduce) {
         .pill, .pill.primary, .toolbar.is-collapsed .pill.primary { transition: none; }
       }
@@ -241,72 +284,67 @@
     </div>
 
     <div class="toolbar" id="toolbar" hidden>
-      <button class="pill primary" id="primary-action" type="button"></button>
-      <button class="pill icon" id="panel-toggle" type="button" aria-label="字幕设置与在线翻译" aria-expanded="false">
+      <button class="pill primary" id="primary-action" type="button" aria-controls="panel" aria-expanded="false"></button>
+      <button class="pill icon" id="panel-toggle" type="button" aria-label="播放设置" aria-controls="panel" aria-expanded="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm0 2v10h16V7H4Zm2 3h5v2H6v-2Zm0 4h8v2H6v-2Zm10-4h2v2h-2v-2Z"/></svg>
       </button>
 
-      <section class="panel" id="panel" hidden>
-        <div id="watch-controls" hidden>
-          <h2>本地字幕</h2>
-          <p>支持 SRT、VTT、ASS/SSA。文件只在此电脑中读取，不会上传。</p>
-
-          <label class="file-label accent wide">
-            选择字幕文件
-            <input id="subtitle-file" type="file" accept=".srt,.vtt,.ass,.ssa,text/vtt,application/x-subrip,text/plain">
-          </label>
-          <div class="file-status" id="file-status">尚未导入字幕</div>
-
-          <div class="panel-section">
-            <label class="field-label" for="encoding">文件编码</label>
-            <select id="encoding">
-              <option value="auto">自动（推荐）</option>
-              <option value="utf-8">UTF-8</option>
-              <option value="gb18030">简中 GB18030</option>
-              <option value="big5">繁中 Big5</option>
-              <option value="utf-16le">UTF-16 LE</option>
-            </select>
-          </div>
-
-          <div class="panel-section">
-            <span class="field-label">时间同步 · A 提前 / D 延后（每次 0.5 秒）</span>
-            <div class="row">
-              <button type="button" data-offset="-0.5">字幕提前</button>
-              <span class="value" id="offset-value">0.0 秒</span>
-              <button type="button" data-offset="0.5">字幕延后</button>
+      <section class="panel" id="panel" aria-label="播放设置" hidden>
+        <div id="watch-controls" hidden></div>
+        <details id="local-controls" name="nch-panel" hidden>
+          <summary>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l5 5v13H5V3h1Zm8 0v6h5M9 13h6m-6 4h4"/></svg>
+            本地字幕<small id="local-summary">SRT · VTT · ASS · SSA</small>
+          </summary>
+          <div class="group-body">
+            <div class="actions">
+              <label class="file-label" title="仅在本机读取">
+                选择字幕文件
+                <input id="subtitle-file" type="file" accept=".srt,.vtt,.ass,.ssa,text/vtt,application/x-subrip,text/plain">
+              </label>
+              <button id="remove-subtitles" class="danger" type="button" hidden>移除</button>
             </div>
-            <div class="row">
-              <button type="button" id="offset-reset">重置时间</button>
+            <div class="file-status" id="file-status" role="status" hidden></div>
+            <div class="field">
+              <label for="encoding">文件编码</label>
+              <select id="encoding">
+                <option value="auto">自动</option>
+                <option value="utf-8">UTF-8</option>
+                <option value="gb18030">简中 GB18030</option>
+                <option value="big5">繁中 Big5</option>
+                <option value="utf-16le">UTF-16 LE</option>
+              </select>
             </div>
-          </div>
-
-          <div class="panel-section">
-            <div class="row spread">
-              <span class="field-label">字体大小</span>
-              <div class="row">
+            <div class="control-row">
+              <span>时间偏移 <small id="timing-shortcuts">A / D</small></span>
+              <div class="stepper">
+                <button type="button" data-offset="-0.5" aria-label="提前 0.5 秒">−</button>
+                <button type="button" id="offset-reset" class="value" aria-label="重置时间偏移" title="重置时间偏移"><span id="offset-value">0.0 秒</span></button>
+                <button type="button" data-offset="0.5" aria-label="延后 0.5 秒">＋</button>
+              </div>
+            </div>
+            <div class="control-row">
+              <span>字号</span>
+              <div class="stepper">
                 <button type="button" data-font="-2" aria-label="减小字体">−</button>
                 <span class="value" id="font-value"></span>
                 <button type="button" data-font="2" aria-label="增大字体">＋</button>
               </div>
             </div>
-            <div class="row spread">
-              <span class="field-label">字幕高度 · W ↑ / S ↓</span>
-              <div class="row">
+            <div class="control-row">
+              <span>字幕高度 <small id="height-shortcuts">W / S</small></span>
+              <div class="stepper">
                 <button type="button" data-bottom="-2" aria-label="降低字幕">↓</button>
                 <span class="value" id="bottom-value"></span>
                 <button type="button" data-bottom="2" aria-label="升高字幕">↑</button>
               </div>
             </div>
-            <label class="switch row">
-              <input id="subtitle-background" type="checkbox">
-              <span>显示黑色字幕底</span>
+            <label class="control-row switch">
+              <span>黑色背景</span>
+              <input id="subtitle-background" type="checkbox" role="switch">
             </label>
           </div>
-
-          <div class="panel-section">
-            <button class="danger wide" id="remove-subtitles" type="button">移除本地字幕</button>
-          </div>
-        </div>
+        </details>
       </section>
     </div>
 
@@ -321,6 +359,10 @@
     panelToggle: shadow.getElementById("panel-toggle"),
     panel: shadow.getElementById("panel"),
     watchControls: shadow.getElementById("watch-controls"),
+    localControls: shadow.getElementById("local-controls"),
+    localSummary: shadow.getElementById("local-summary"),
+    timingShortcuts: shadow.getElementById("timing-shortcuts"),
+    heightShortcuts: shadow.getElementById("height-shortcuts"),
     fileInput: shadow.getElementById("subtitle-file"),
     fileStatus: shadow.getElementById("file-status"),
     encoding: shadow.getElementById("encoding"),
@@ -354,8 +396,19 @@
     return /^\/watch\/\d+/.test(location.pathname);
   }
 
-  function isSupportedRoute() {
-    return isWatchPage();
+  function hasPlayerControls() {
+    const { secondaryEnabled, localSubtitlesEnabled, qualityEnabled } = state.settings;
+    return state.settingsLoaded && (secondaryEnabled || localSubtitlesEnabled || qualityEnabled);
+  }
+
+  // A saved Netflix primary language can apply without any visible controls.
+  function needsVideo() {
+    const { autoSubtitlesEnabled, primarySubtitleLanguage } = state.settings;
+    return hasPlayerControls() || Boolean(state.settingsLoaded && autoSubtitlesEnabled && primarySubtitleLanguage);
+  }
+
+  function hasLocalSubtitles(watchId) {
+    return Boolean(state.settings.localSubtitlesEnabled && watchId && state.cues.length && state.loadedVideoId === watchId);
   }
 
   function getVideoId() {
@@ -438,7 +491,7 @@
   }
 
   function updateNativeFullscreenCues(video, currentCues) {
-    if (!video || !isVideoFullscreen(video) || !state.cues.length) {
+    if (!video || !isVideoFullscreen(video) || !hasLocalSubtitles(getVideoId())) {
       destroyNativeTrack();
       return;
     }
@@ -487,7 +540,7 @@
       ? document.fullscreenElement
       : null;
 
-    if (fullscreenVideo && state.cues.length) {
+    if (fullscreenVideo && hasLocalSubtitles(getVideoId())) {
       state.videoElement = fullscreenVideo;
       updateNativeFullscreenCues(fullscreenVideo);
       elements.subtitleLayer.hidden = true;
@@ -511,13 +564,51 @@
     }, duration);
   }
 
-  function setPanelOpen(open) {
+  const sections = {
+    secondary: shadow.getElementById("nch-secondary"),
+    style: shadow.getElementById("nch-style"),
+    quality: shadow.getElementById("nch-quality"),
+    file: elements.localControls
+  };
+  function expandSection(selected) {
+    for (const section of Object.values(sections)) {
+      if (section.open && section !== selected) section.open = false;
+    }
+    if (!selected.open) selected.open = true;
+  }
+  // Group disclosures explicitly in older Chrome versions without details[name].
+  for (const section of Object.values(sections)) {
+    section.addEventListener("toggle", () => {
+      if (section.open && !section.hidden && state.panelOpen) {
+        expandSection(section);
+        if (section === sections.secondary) renderSubtitles();
+      }
+    });
+  }
+
+  function setPanelOpen(open, requested) {
+    if (open && elements.toolbar.hidden) return;
     state.panelOpen = Boolean(open);
     elements.panel.hidden = !state.panelOpen;
     elements.panelToggle.setAttribute("aria-expanded", String(state.panelOpen));
+    elements.primaryAction.setAttribute("aria-expanded", String(state.panelOpen));
 
     if (state.panelOpen) {
       toolbarAutoCollapse.hold("panel");
+      const visible = Object.values(sections).filter(section => !section.hidden);
+      const selected = visible.find(section => section === sections[requested])
+        || visible.find(section => section.open) || visible[0];
+      if (selected) {
+        expandSection(selected);
+        elements.panel.scrollTop = 0;
+        if (requested) {
+          const focus = requested === "file" ? elements.fileInput
+            : requested === "style" ? shadow.getElementById("nch-translate-side")
+            : selected.querySelector("summary");
+          focus.focus({ preventScroll: true });
+          selected.scrollIntoView({ block: "nearest" });
+        }
+      }
     } else {
       toolbarAutoCollapse.release("panel");
     }
@@ -550,6 +641,8 @@
   }
 
   function updateFileStatus() {
+    elements.fileStatus.hidden = elements.removeSubtitles.hidden = !state.cues.length;
+    elements.localSummary.textContent = state.cues.length ? state.fileName : "SRT · VTT · ASS · SSA";
     if (!state.cues.length) {
       elements.fileStatus.textContent = "尚未导入字幕";
       return;
@@ -586,21 +679,32 @@
     if (changedAwayFromImportedVideo) {
       const movedToAnotherVideo = Boolean(nextVideoId);
       clearSubtitles(false);
-      if (movedToAnotherVideo) {
+      if (movedToAnotherVideo && state.settings.localSubtitlesEnabled) {
         showToast("影片已切换，请为新影片重新导入字幕");
       }
     }
 
     state.currentVideoId = nextVideoId;
-    elements.watchControls.hidden = !watching;
-
-    if (watching) {
-      elements.primaryAction.textContent = state.cues.length ? "本地字幕已加载" : "字幕与翻译";
-    } else {
+    const { secondaryEnabled, localSubtitlesEnabled, qualityEnabled, shortcutsEnabled } = state.settings;
+    if (!localSubtitlesEnabled || previousVideoId !== nextVideoId) state.importRevision++;
+    elements.watchControls.hidden = !watching || !(secondaryEnabled || qualityEnabled);
+    elements.localControls.hidden = !watching || !localSubtitlesEnabled;
+    if (state.panelOpen && Object.values(sections).some(section => section.open && section.hidden)) {
+      const first = Object.values(sections).find(section => !section.hidden);
+      if (first) expandSection(first);
+    }
+    elements.fileInput.disabled = !localSubtitlesEnabled;
+    elements.timingShortcuts.hidden = elements.heightShortcuts.hidden = !shortcutsEnabled;
+    const loaded = hasLocalSubtitles(nextVideoId);
+    if (!loaded) {
       elements.subtitleLayer.hidden = true;
+      if (state.nativeTrack) destroyNativeTrack();
     }
 
-    const showToolbar = isSupportedRoute()
+    const label = secondaryEnabled ? "字幕与翻译" : localSubtitlesEnabled ? "本地字幕" : "播放清晰度";
+    elements.primaryAction.textContent = loaded ? "本地字幕已加载" : label;
+    elements.panelToggle.setAttribute("aria-label", label + "设置");
+    const showToolbar = watching && hasPlayerControls()
       && (state.settings.showFloatingButton || state.forcedToolbarVisible)
       && !isVideoFullscreen();
 
@@ -675,9 +779,10 @@
   function renderSubtitles() {
     window.clearTimeout(cueTimer);
     const watchId = getVideoId();
-    const hasLocalSubtitles = Boolean(watchId && state.cues.length && state.loadedVideoId === watchId);
-    if (!watchId) {
-      playerTranslation.update(null, watchId);
+    if (!watchId || !needsVideo()) {
+      state.videoElement = null;
+      state.lastVideoScanAt = -Infinity;
+      playerTranslation.update(null, null);
       if (!elements.subtitleLayer.hidden) {
         elements.subtitleLayer.hidden = true;
       }
@@ -699,7 +804,7 @@
 
     const video = state.videoElement;
     const next = playerTranslation.update(video, watchId);
-    if (!hasLocalSubtitles) {
+    if (!hasLocalSubtitles(watchId)) {
       if (!elements.subtitleLayer.hidden) elements.subtitleLayer.hidden = true;
       scheduleBoundary(video, next);
       return;
@@ -796,27 +901,33 @@
   }
 
   async function importSubtitleFile(file) {
-    if (!file) {
+    const watchId = getVideoId();
+    if (!file || !watchId || !state.settings.localSubtitlesEnabled) {
+      elements.fileInput.value = "";
       return;
     }
 
+    const revision = ++state.importRevision;
     try {
       if (file.size > MAX_SUBTITLE_FILE_BYTES) {
         throw new Error("字幕文件不能超过 16 MB");
       }
 
       const buffer = await file.arrayBuffer();
+      if (revision !== state.importRevision || getVideoId() !== watchId) return;
       const result = parseSubtitleBuffer(buffer, file.name, true);
       showToast(`已导入 ${result.cues.length} 条字幕`);
     } catch (error) {
-      showToast(`字幕导入失败：${error.message || "文件格式不支持"}`, 4200);
+      if (revision === state.importRevision && getVideoId() === watchId) {
+        showToast(`字幕导入失败：${error.message || "文件格式不支持"}`, 4200);
+      }
     } finally {
       elements.fileInput.value = "";
     }
   }
 
   function reparseImportedSubtitle() {
-    if (!state.lastFileBuffer || !state.lastFileName) {
+    if (!hasLocalSubtitles(getVideoId()) || !state.lastFileBuffer || !state.lastFileName) {
       return;
     }
 
@@ -861,7 +972,7 @@
   let translationPositionTimer;
   const pendingPositionKeys = new Set();
   function handleSubtitleShortcut(event) {
-    if (!isWatchPage()
+    if (!state.settings.shortcutsEnabled || !hasPlayerControls() || !isWatchPage()
       || event.defaultPrevented || event.isComposing || event.keyCode === 229
       || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) {
       return;
@@ -879,8 +990,8 @@
     if (!["w", "s", "a", "d"].includes(key)) {
       return;
     }
-    const moved = playerTranslation.moveSubtitle(key);
-    if (!moved && (!state.cues.length || state.loadedVideoId !== getVideoId())) return;
+    const moved = state.settings.secondaryEnabled && state.settings.subtitleStyleEnabled && playerTranslation.moveSubtitle(key);
+    if (!moved && !hasLocalSubtitles(getVideoId())) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     if (moved) {
@@ -932,15 +1043,12 @@
   });
 
   document.addEventListener("pointermove", (event) => {
+    if (elements.toolbar.hidden) return;
     const revealWidth = Math.min(320, Math.max(220, window.innerWidth * 0.18));
     const nearToolbar = event.clientX >= window.innerWidth - revealWidth
       && event.clientY >= window.innerHeight - 150;
     const now = performance.now();
-    if (
-      nearToolbar
-      && !elements.toolbar.hidden
-      && now - state.lastToolbarPointerRevealAt >= 300
-    ) {
+    if (nearToolbar && now - state.lastToolbarPointerRevealAt >= 300) {
       state.lastToolbarPointerRevealAt = now;
       toolbarAutoCollapse.reveal(2_800);
     }
@@ -971,6 +1079,7 @@
   elements.fileInput.addEventListener("change", () => importSubtitleFile(elements.fileInput.files?.[0]));
 
   elements.encoding.addEventListener("change", async () => {
+    if (!state.settings.localSubtitlesEnabled) return;
     await saveSettings({ subtitleEncoding: elements.encoding.value });
     reparseImportedSubtitle();
   });
@@ -982,12 +1091,7 @@
   });
 
   shadow.getElementById("offset-reset").addEventListener("click", () => {
-    state.offset = 0;
-    updateOffsetLabel();
-    if (isVideoFullscreen()) {
-      state.nativeTrackSignature = "";
-      updateNativeFullscreenCues(state.videoElement);
-    }
+    adjustSubtitleOffset(-state.offset);
   });
 
   shadow.querySelectorAll("[data-font]").forEach((button) => {
@@ -1044,12 +1148,14 @@
       message?.type === "NCH_OPEN_PLAYER_PANEL"
       && isWatchPage()
       && !isVideoFullscreen()
+      && hasPlayerControls()
+      && (message.section !== "file" || state.settings.localSubtitlesEnabled)
+      && (message.section !== "quality" || state.settings.qualityEnabled)
+      && (message.section !== "style" || (state.settings.secondaryEnabled && state.settings.subtitleStyleEnabled))
     ) {
       state.forcedToolbarVisible = true;
       updateMode();
-      setPanelOpen(true);
-      if (message.section === "style") shadow.getElementById("nch-translate-side")?.focus();
-      if (message.section === "file") elements.fileInput.focus();
+      setPanelOpen(true, message.section);
     }
   });
 
@@ -1065,12 +1171,12 @@
       updateMode();
     }
     mountHost();
-    if (getVideoId() && (!state.videoElement?.isConnected || playerTranslation.needsUpdate())) renderSubtitles();
+    if (needsVideo() && getVideoId() && (!state.videoElement?.isConnected || playerTranslation.needsUpdate())) renderSubtitles();
   }, 600);
 
   for (const type of ["loadedmetadata", "playing", "seeked", "seeking", "ratechange", "pause", "waiting", "ended"]) {
     document.addEventListener(type, event => {
-      if (event.target.tagName !== "VIDEO" || !getVideoId()) return;
+      if (!needsVideo() || event.target.tagName !== "VIDEO" || !getVideoId()) return;
       if (event.target !== state.videoElement) state.lastVideoScanAt = -Infinity;
       renderSubtitles();
     }, true);
@@ -1082,10 +1188,12 @@
 
   const settingsReady = chrome.storage.sync.get(config.DEFAULT_SETTINGS).then((savedSettings) => {
     Object.assign(state.settings, savedSettings);
+    state.settingsLoaded = true;
     updateStyleControls();
     updateMode();
     if (getVideoId()) renderSubtitles();
   }).catch(() => {
+    state.settingsLoaded = true;
     updateStyleControls();
     updateMode();
   });

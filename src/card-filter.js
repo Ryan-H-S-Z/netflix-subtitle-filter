@@ -56,6 +56,8 @@
   const state = {
     uiLanguage: uiI18n.DEFAULT_UI_LANGUAGE,
     filter: rules.normalizeFilter(rules.DEFAULT_CARD_FILTER),
+    serverCatalogEnabled: null,
+    latestRefreshEnabled: null,
     indexes: {},
     pendingCatalogRecords: new Map(),
     videoIdMap: metadataChannel.getMap(),
@@ -373,7 +375,7 @@
           scope,
           titleId,
           watchCandidateId,
-          isRecent: hasRecentReleaseSignal(root, cardLinks),
+          isRecent: state.latestRefreshEnabled && hasRecentReleaseSignal(root, cardLinks),
           title: cardLayout.extractCardTitle(
             root,
             cardLinks,
@@ -460,12 +462,35 @@
   }
 
   let remoteCatalog = null;
+  let pendingCatalogRequests = 0;
 
   async function catalogRequest(data) {
-    if (!state.filter.enabled || !isCardRoute()) return null;
+    if (!state.serverCatalogEnabled || !state.filter.enabled || !isCardRoute()) return null;
+    pendingCatalogRequests++;
     try {
       return await chrome.runtime.sendMessage({type:"NCH_CATALOG_SERVICE", data});
-    } catch { return null; }
+    } catch {
+      return null;
+    } finally {
+      pendingCatalogRequests--;
+    }
+  }
+
+  async function cancelCatalogRequests() {
+    if (!pendingCatalogRequests) return;
+    try {
+      await chrome.runtime.sendMessage({ type: "NCH_CANCEL_CATALOG_SERVICE" });
+    } catch { /* The extension may have been reloaded during navigation. */ }
+  }
+
+  function serverCatalogTimes(reply) {
+    // Only an explicit cache miss invites a full upload. A missing token,
+    // timeout or invalid response must leave the local indexes in the tab.
+    if (reply?.missing === true) return {};
+    if (reply?.ok !== true) return null;
+    const selected = rules.getSelectedLanguages(state.filter);
+    return selected.every(code => Number.isSafeInteger(reply.times?.[code]) && reply.times[code] > 0)
+      ? reply.times : null;
   }
 
   function requestCardTags(cards) {
@@ -489,7 +514,7 @@
         || reply.results.some(result => ![rules.MATCH, rules.NO_MATCH, rules.UNKNOWN].includes(result?.state)
           || !Array.isArray(result.matchedLanguages))
         || Object.keys(remote.times).some(code => reply.times?.[code] !== remote.times[code])) {
-        rebuildIndexes({localOnly:true});
+        rebuildIndexes({ knownServerTimes: serverCatalogTimes(reply) });
         return;
       }
       let index = 0;
@@ -732,9 +757,10 @@
     retryAttempt = 0,
     skipLatestSync = false,
     latestOwnsRetry = false,
-    localOnly = false
+    knownServerTimes
   } = {}) {
     remoteCatalog = null;
+    cancelCatalogRequests();
     window.clearTimeout(state.retryTimer);
     state.retryTimer = null;
     state.abortController?.abort();
@@ -778,14 +804,19 @@
           }
         }
       }
-      hydrateReleaseWindow(sequence);
-      // Latest refreshes and explicit rebuilds require new evidence from the signed-in tab.
-      if (!localOnly && !force && !minimumBuiltAt && !latestEvidence && !onLatestRoute()) {
-        const reply = await catalogRequest({action:"query", scope:context.scope, groups:state.filter.groups, cards:[]});
+      hydrateCacheMetadata(sequence);
+      // Reuse the outcome of a failed card query, including null for an unavailable
+      // service. Latest and manual refreshes can load locally while the probe runs.
+      const serverTimes = knownServerTimes === undefined
+        ? catalogRequest({action:"query", scope:context.scope, groups:state.filter.groups, cards:[]}).then(serverCatalogTimes)
+        : Promise.resolve(knownServerTimes);
+      if (state.serverCatalogEnabled && knownServerTimes === undefined
+        && !force && !minimumBuiltAt && !latestEvidence && !onLatestRoute()) {
+        const times = await serverTimes;
         if (state.loadSequence !== sequence || !isCardRoute()) return statusSnapshot({started:false});
-        if (reply?.ok && selected.every(code => config.isCatalogFresh(reply.times?.[code]))) {
-          remoteCatalog = {filter:state.filter, tags:new Map(), times:reply.times, pending:false};
-          state.indexes = Object.fromEntries(selected.map(code => [code, {complete:true,builtAt:reply.times[code]}]));
+        if (times && selected.every(code => config.isCatalogFresh(times[code]))) {
+          remoteCatalog = {filter:state.filter, tags:new Map(), times, pending:false};
+          state.indexes = Object.fromEntries(selected.map(code => [code, {complete:true,builtAt:times[code]}]));
           state.loading = false;
           state.cacheMode = "cached";
           state.nextCatalogCheck = 0;
@@ -839,13 +870,18 @@
       }
 
       state.indexes = mergePendingCatalogRecords(indexes);
-      for (const code of selected) {
-        const index = state.indexes[code];
-        if (index?.complete && !index.stale && config.isCatalogFresh(index.builtAt)) {
-          void catalogRequest({action:"store", scope:context.scope, code, builtAt:index.builtAt,
-            ids:Array.from(index.ids), titles:Array.from(index.titles || [])});
+      void serverTimes.then(times => {
+        if (!times || !state.serverCatalogEnabled || state.loadSequence !== sequence
+          || !state.filter.enabled || !isCardRoute()) return;
+        for (const code of selected) {
+          const index = state.indexes[code];
+          if (index?.complete && !index.stale && config.isCatalogFresh(index.builtAt)
+            && (times[code] ?? 0) < index.builtAt) {
+            void catalogRequest({action:"store", scope:context.scope, code, builtAt:index.builtAt,
+              ids:Array.from(index.ids), titles:Array.from(index.titles || [])});
+          }
         }
-      }
+      });
       state.loading = false;
       state.nextCatalogCheck = 0;
       state.cacheMode = selected.length > 0 && cached.size === selected.length
@@ -890,7 +926,7 @@
   }
 
   function onLatestRoute() {
-    return /^\/latest(?:\/|$)/.test(location.pathname);
+    return state.latestRefreshEnabled && /^\/latest(?:\/|$)/.test(location.pathname);
   }
 
   function verifiedLanguages(snapshot) {
@@ -923,7 +959,7 @@
   }
 
   function rememberReleases(snapshot) {
-    if (!snapshot || snapshot.scope !== state.memberScope
+    if (!state.latestRefreshEnabled || !snapshot || snapshot.scope !== state.memberScope
       || snapshot.generation !== state.cacheGeneration || !config.isCatalogFresh(snapshot.capturedAt)
       || snapshot.capturedAt < (state.releaseWindow?.capturedAt || 0)) {
       return;
@@ -947,7 +983,7 @@
     if (now < state.nextCatalogCheck) {
       return;
     }
-    const minimum = state.hasUnresolvedRelease ? now - RELEASE_RECHECK_MS + 1 : null;
+    const minimum = state.latestRefreshEnabled && state.hasUnresolvedRelease ? now - RELEASE_RECHECK_MS + 1 : null;
     const due = rules.getSelectedLanguages(state.filter).some(code => {
       const index = state.indexes[code];
       return !index?.complete || !config.isCatalogFresh(index.builtAt, now)
@@ -1297,18 +1333,25 @@
     }
   }
 
-  async function hydrateReleaseWindow(sequence) {
+  async function hydrateCacheMetadata(sequence) {
     const scope = state.memberScope;
     if (!scope) return;
     try {
-      const stored = await chrome.runtime.sendMessage({ type: "NCH_GET_LATEST_SNAPSHOT", scope });
+      const withReleases = state.latestRefreshEnabled;
+      if (!withReleases && state.cacheGeneration !== null) return;
+      // Cross-tab updates still need the local cache generation when release
+      // checks are disabled. Do not fetch a release snapshot in that mode.
+      const stored = await chrome.runtime.sendMessage(withReleases
+        ? { type: "NCH_GET_LATEST_SNAPSHOT", scope }
+        : { type: "NCH_GET_CATALOG_CACHE_META" });
+      const generation = withReleases ? stored?.generation : stored?.meta?.generation;
       if (sequence !== state.loadSequence || scope !== state.memberScope || !stored?.ok
-        || !Number.isInteger(stored.generation) || stored.generation < 0
-        || (state.cacheGeneration !== null && state.cacheGeneration !== stored.generation)) {
+        || !Number.isInteger(generation) || generation < 0
+        || (state.cacheGeneration !== null && state.cacheGeneration !== generation)) {
         return;
       }
-      state.cacheGeneration = stored.generation;
-      rememberStoredReleases(stored.snapshot);
+      state.cacheGeneration = generation;
+      if (withReleases) rememberStoredReleases(stored.snapshot);
     } catch {
       // Browsing and the selected subtitle directories work without a Latest snapshot.
     }
@@ -1329,6 +1372,7 @@
     invalidateLatestSync();
     state.loadSequence++;
     remoteCatalog = null;
+    cancelCatalogRequests();
     state.pendingCatalogRecords.clear();
     state.abortController?.abort();
     state.indexes = {};
@@ -1365,7 +1409,7 @@
     const generation = state.cacheGeneration;
     if (!scope || generation === null || !state.filter.enabled || !isCardRoute()) return;
     const latestStore = changes[config.LATEST_SNAPSHOTS_KEY]?.newValue;
-    if (latestStore?.version === 1) {
+    if (state.latestRefreshEnabled && latestStore?.version === 1) {
       rememberStoredReleases(latestStore.entries?.[scope]);
     }
 
@@ -1384,7 +1428,7 @@
           }
         } else {
           if (remoteCatalog) {
-            rebuildIndexes({localOnly:true});
+            rebuildIndexes({ knownServerTimes: remoteCatalog.times });
             return;
           }
           state.indexes = { ...state.indexes, [code]: catalog.cacheRecordToIndex(record) };
@@ -1409,25 +1453,40 @@
     if (changes.uiLanguage) {
       applyUiLanguage(changes.uiLanguage.newValue);
     }
-    if (!changes.cardFilter) {
-      return;
+    let featureChanged = false;
+    for (const key of ["serverCatalogEnabled", "latestRefreshEnabled"]) {
+      if (!changes[key]) continue;
+      const enabled = changes[key].newValue !== false;
+      if (state[key] !== enabled) {
+        state[key] = enabled;
+        featureChanged = true;
+      }
     }
+    if (!featureChanged && !changes.cardFilter) return;
     const previousFilter = state.filter;
-    const nextFilter = rules.normalizeFilter(changes.cardFilter.newValue);
-    const nextSignature = JSON.stringify(nextFilter);
-    if (nextSignature === state.suppressFilterSignature) {
+    const nextFilter = changes.cardFilter ? rules.normalizeFilter(changes.cardFilter.newValue) : state.filter;
+    if (changes.cardFilter && JSON.stringify(nextFilter) === state.suppressFilterSignature) {
       state.suppressFilterSignature = null;
-      state.filter = nextFilter;
-      return;
+      if (!featureChanged) return;
     }
     state.filter = nextFilter;
     if (
-      previousFilter.enabled !== nextFilter.enabled
+      featureChanged || previousFilter.enabled !== nextFilter.enabled
       || filterLanguageSignature(previousFilter) !== filterLanguageSignature(nextFilter)
     ) {
       invalidateLatestSync();
     }
     window.clearTimeout(state.storageRebuildTimer);
+    if (featureChanged) {
+      // Invalidate outstanding work immediately, including a pending server probe.
+      state.storageRebuildTimer = null;
+      if (!state.latestRefreshEnabled) {
+        state.releaseWindow = null;
+        state.hasUnresolvedRelease = false;
+      }
+      rebuildIndexes();
+      return;
+    }
     state.storageRebuildTimer = window.setTimeout(() => {
       state.storageRebuildTimer = null;
       rebuildIndexes();
@@ -1540,6 +1599,7 @@
   }, 700);
 
   window.addEventListener("focus", checkCatalogAge);
+  window.addEventListener("pagehide", cancelCatalogRequests);
   document.addEventListener("visibilitychange", checkCatalogAge);
   window.setInterval(checkCatalogAge, 60_000);
 
@@ -1552,8 +1612,12 @@
   const initialUiLanguageRevision = uiLanguageController.revision;
   chrome.storage.sync.get({
     cardFilter: rules.DEFAULT_CARD_FILTER,
-    uiLanguage: uiI18n.DEFAULT_UI_LANGUAGE
-  }).then(({ cardFilter, uiLanguage }) => {
+    uiLanguage: uiI18n.DEFAULT_UI_LANGUAGE,
+    serverCatalogEnabled: config.DEFAULT_SETTINGS.serverCatalogEnabled,
+    latestRefreshEnabled: config.DEFAULT_SETTINGS.latestRefreshEnabled
+  }).then(({ cardFilter, uiLanguage, serverCatalogEnabled, latestRefreshEnabled }) => {
+    state.serverCatalogEnabled ??= serverCatalogEnabled !== false;
+    state.latestRefreshEnabled ??= latestRefreshEnabled !== false;
     uiLanguageController.hydrate(uiLanguage, initialUiLanguageRevision);
     const nextFilter = rules.normalizeFilter(cardFilter);
     if (

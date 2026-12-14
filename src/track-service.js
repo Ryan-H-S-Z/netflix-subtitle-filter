@@ -4,6 +4,17 @@
   const files = root.NetflixTrackFile;
   const api = root.NetflixSubtitleTranslationApi;
   const jobs = new Map();
+  const personalRequests = new Set();
+  chrome.storage.onChanged?.addListener((changes, area) => {
+    if (area !== "sync" || (changes.secondaryEnabled?.newValue !== false && changes.aiTranslationEnabled?.newValue !== false)) return;
+    for (const controller of personalRequests) controller.abort();
+  });
+
+  async function checkEnabled(track) {
+    const feature = files.isSimplification(track) ? "chineseConversionEnabled" : "aiTranslationEnabled";
+    const settings = await chrome.storage.sync.get(["secondaryEnabled", feature]);
+    if (settings.secondaryEnabled === false || settings[feature] === false) throw Error("cancelled");
+  }
   function parse(track, vtt) {
     if (typeof vtt !== "string" || !vtt.startsWith("WEBVTT")) throw Error("invalid");
     const { cues } = root.NetflixSubtitleTools.parseSubtitles(vtt, "translation.vtt");
@@ -13,18 +24,38 @@
   }
   async function personal(key, track, publish) {
     if (!await chrome.permissions.contains({ origins:["https://api.openai.com/*"] })) throw Error("permission");
-    return files.generate(track, async cues => {
+    const controller = new AbortController();
+    personalRequests.add(controller);
+    try {
+      await checkEnabled(track);
+      return await files.generate(track, async cues => {
+        if (controller.signal.aborted) throw Error("cancelled");
+        const timer = setTimeout(() => controller.abort("timeout"), 240000);
+        try {
+          return await requestBatch(cues);
+        } finally {
+          clearTimeout(timer);
+        }
+      }, 1, undefined, { playheadMs: track.playheadMs, publish });
+    } catch (error) {
+      if (controller.signal.aborted && controller.signal.reason !== "timeout") throw Error("cancelled");
+      throw error;
+    } finally {
+      personalRequests.delete(controller);
+    }
+
+    async function requestBatch(cues) {
       const body = api.wholeRequest(cues, track);
       body.stream = true;
       const response = await fetch("https://api.openai.com/v1/responses", {
         method:"POST", headers:{Authorization:"Bearer " + key,"Content-Type":"application/json"},
-        body:JSON.stringify(body), credentials:"omit", redirect:"error", signal:AbortSignal.timeout(240000)
+        body:JSON.stringify(body), credentials:"omit", redirect:"error", signal:controller.signal
       });
       if (!response.ok) throw Error(response.status === 429 ? "rate_limit" : response.status === 401 ? "auth" : "api");
       const result = await api.readStreamedResponse(response);
       if (!result) throw Error("api");
       return result;
-    }, 1, undefined, { playheadMs: track.playheadMs, publish });
+    }
   }
   async function readStream(response, publish) {
     if (!response.headers.get("Content-Type")?.includes("application/x-ndjson")) return response.text();
@@ -59,6 +90,7 @@
     }
     const {openaiTranslationKey:key, subtitleServiceToken:token} = await chrome.storage.session.get(["openaiTranslationKey","subtitleServiceToken"]);
     const convert = files.isSimplification(track);
+    await checkEnabled(track);
     async function keep(vtt) {
       const result = parse(track,vtt);
       await chrome.storage.local.set({[cacheKey]:vtt}).catch(() => {});
@@ -112,7 +144,7 @@
   root.NetflixTrackService = async (message,sender,onProgress) => {
     const timer = setInterval(() => chrome.runtime.getPlatformInfo().catch(() => {}),20000);
     try { return await run(message,sender,onProgress); }
-    catch (e) { return {ok:false,error:["auth","invalid","permission","daily_limit","rate_limit","no_key","service_token_missing","service_token_invalid","service_key_missing","busy","api"].includes(e.message) ? e.message : "network"}; }
+    catch (e) { return {ok:false,error:["cancelled","auth","invalid","permission","daily_limit","rate_limit","no_key","service_token_missing","service_token_invalid","service_key_missing","busy","api"].includes(e.message) ? e.message : "network"}; }
     finally { clearInterval(timer); }
   };
 })(globalThis);

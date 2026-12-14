@@ -19,6 +19,7 @@ function mountPlayer(tracks = []) {
   let anchorChecks = 0;
   let anchor = null;
   let startupCheck;
+  const listeners = {};
   let layer;
   const makeNode = () => ({
     children: [], dataset: {}, selectedOptions: [], options: [], nextElementSibling: {}, style: { setProperty() {} }, getBoundingClientRect: () => ({height: 24}),
@@ -31,11 +32,12 @@ function mountPlayer(tracks = []) {
   }
   const panel = field("panel");
   panel.hidden = true;
+  field("#nch-secondary").open = true;
   const scope = {
     Date: { now: () => clock },
-    document: { createElement: makeNode, title: "Fixture" }, window: { innerWidth: 1920, innerHeight: 1080, addEventListener() {} },
+    document: { createElement: makeNode, title: "Fixture" }, window: { innerWidth: 1920, innerHeight: 1080, addEventListener(type, listener) { listeners[type] = listener; } },
     NetflixPlayerCaptions: {
-      findAnchor() { anchorChecks++; return anchor; },
+      measure() { anchorChecks++; return anchor?.getBoundingClientRect(); },
       watchStartup(video, check) { startupCheck = check; return () => { startupCheck = null; }; }
     },
     AbortController, Option: class { constructor() { this.dataset = {}; } },
@@ -49,12 +51,14 @@ function mountPlayer(tracks = []) {
       async setPrimary(video, watchId, track) { primaryChoices.push([watchId, track.id]); return true; }
     }
   };
+  vm.runInNewContext(readFileSync(require.resolve("../src/player-quality.js"), "utf8"), scope);
   vm.runInNewContext(playerCode, scope);
   let id = "83094092";
   const player = scope.NetflixSubtitlePlayerTranslation.mount({
     shadow: { getElementById: field, appendChild(node) { if (node.className === "subtitle-layer translation-layer") layer = node; } }, getVideoId: () => id, saveSettings: async () => {}
   });
-  return { player, id, panel, jobs, inventory, primaryChoices, layer, checkOverlap() { startupCheck?.(); }, advance() { clock += 700; }, setAnchor(value) { anchor = value; }, setStatus(status) { playbackStatus = status; }, setText(text) { activeText = text; }, anchorChecks: () => anchorChecks, nextEpisode(next) { id = next; } };
+  return { player, id, panel, jobs, inventory, primaryChoices, layer, field, scope, resize: () => listeners.resize(),
+    watching: () => !!startupCheck, checkOverlap() { startupCheck?.(); }, advance() { clock += 700; }, setAnchor(value) { anchor = value; }, setStatus(status) { playbackStatus = status; }, setText(text) { activeText = text; }, anchorChecks: () => anchorChecks, nextEpisode(next) { id = next; } };
 }
 
 test("an idle watch tab does not probe Netflix inventory; opening the subtitle picker requests it after metadata", () => {
@@ -117,18 +121,37 @@ test("saved language pair applies once per episode with the popup closed", async
   assert.equal(jobs.at(-1).enabled, false);
 });
 
-test("repeated ticks for the same dialogue reuse the layout and new dialogue updates immediately", async () => {
+test("dialogue changes, gaps, controls and manual offsets reuse the layout until the frame changes", async () => {
   const fixture = mountPlayer();
+  let bottom = 1080, reads = 0;
   const video = { readyState: 1, isConnected: true, closest: () => ({querySelector: () => null}),
-    getBoundingClientRect: () => ({left:0, right:1920, top:0, bottom:1080}) };
+    getBoundingClientRect() { reads++; return {left:0, right:1920, top:0, bottom}; } };
   fixture.player.update(video,fixture.id);
   await fixture.player.setFromPopup({watchId:fixture.id,kind:"ai",source:"en",target:"zh-hans"});
   fixture.setText("First");
+  fixture.setAnchor({getBoundingClientRect: () => ({top:840, bottom:940})});
   for (let i = 0; i < 6; i++) fixture.player.update(video,fixture.id);
   assert.equal(fixture.anchorChecks(),1);
+  assert.equal(fixture.watching(), false);
+  assert.equal(fixture.layer.style.top, "832px");
+  fixture.setAnchor({getBoundingClientRect: () => ({top:670, bottom:760})});
+  fixture.setText("");
+  fixture.player.update(video,fixture.id);
   fixture.setText("Next");
   fixture.player.update(video,fixture.id);
+  assert.equal(fixture.layer.style.top, "832px");
+  fixture.player.moveSubtitle("w");
+  assert.equal(fixture.layer.style.top, "821.2px");
+  assert.equal(reads,1);
+  assert.equal(fixture.anchorChecks(),1);
+  bottom = 800;
+  fixture.resize();
+  fixture.player.update(video,fixture.id);
+  assert.equal(fixture.layer.style.top, "654px");
   assert.equal(fixture.anchorChecks(),2);
+  fixture.scope.document.fullscreenElement = {};
+  fixture.player.update(video,fixture.id);
+  assert.equal(fixture.anchorChecks(),3);
 });
 
 test("a late Netflix caption cannot move a visible translation; later cues remember the measured height", async () => {
@@ -197,6 +220,11 @@ test("ready subtitles stop periodic updates after menu discovery and reuse geome
   assert.equal(f.inventory.length, 1);
   f.panel.hidden = false;
   assert.equal(f.player.needsUpdate(), true);
+  f.field("#nch-secondary").open = false;
+  f.field("#nch-style").open = true;
+  assert.equal(f.player.needsUpdate(), false, "editing style does not poll the subtitle inventory");
+  f.field("#nch-quality").open = true;
+  assert.equal(f.player.needsUpdate(), true, "expanded quality keeps the live measurements visible");
 });
 
 test("startup adjusts a late two-line primary only while it overlaps the second subtitle", async () => {
@@ -214,7 +242,94 @@ test("startup adjusts a late two-line primary only while it overlaps the second 
   f.setAnchor({getBoundingClientRect:()=>({top:505,bottom:590,height:85})});
   f.checkOverlap();
   assert.equal(f.layer.getBoundingClientRect().bottom,497);
+  assert.equal(f.watching(), false);
   f.setAnchor({getBoundingClientRect:()=>({top:610,bottom:660,height:50})});
   f.checkOverlap();
   assert.equal(f.layer.getBoundingClientRect().bottom,497);
+});
+
+test("automatic preferences can be disabled without blocking manual choices or reapplying them on the next episode", async () => {
+  const f = mountPlayer([{language:"en",id:"eng"}, {language:"th",id:"thai"}]);
+  const video = {readyState:4};
+  const saved = {...config.DEFAULT_SETTINGS, primarySubtitleLanguage:"en", secondarySubtitleLanguage:"th",
+    autoSubtitlesEnabled:false, subtitleMenuEnabled:false};
+  f.player.setSettings(saved);
+  f.player.update(video, f.id);
+  assert.equal(f.inventory.length, 0);
+  assert.equal(f.player.needsUpdate(), false);
+  f.player.getState();
+  await new Promise(resolve => setImmediate(resolve));
+  const selected = await f.player.setFromPopup({watchId:f.id,kind:"official",target:"th",trackId:"thai"});
+  assert.equal(selected.enabled, true);
+  assert.deepEqual(f.primaryChoices, []);
+  f.nextEpisode("83094093");
+  f.player.update(video, "83094093");
+  assert.equal(f.jobs.at(-1).enabled, false);
+  assert.equal(f.inventory.length, 1);
+});
+
+test("disabling second subtitles stops an active job and suppresses discovery without clearing preferences", async () => {
+  const f = mountPlayer([{language:"th",id:"thai"}]);
+  const video = {readyState:4};
+  const saved = {...config.DEFAULT_SETTINGS, secondarySubtitleLanguage:"th", subtitleMenuEnabled:false};
+  f.player.setSettings(saved);
+  f.player.update(video, f.id);
+  await new Promise(resolve => setImmediate(resolve));
+  f.player.update(video, f.id);
+  assert.equal(f.jobs.at(-1).enabled, true);
+  f.player.setSettings({...saved,secondaryEnabled:false});
+  assert.equal(f.jobs.at(-1).enabled, false);
+  assert.equal(f.player.needsUpdate(), false);
+  assert.equal(f.field("#nch-secondary").hidden, true);
+  assert.equal(f.field("#nch-quality").hidden, false);
+  const request = {watchId:f.id,kind:"official",target:"th",trackId:"thai"};
+  assert.equal((await f.player.setFromPopup(request)).error, "disabled");
+  assert.equal(f.player.getState().enabled,false);
+  assert.equal(f.inventory.length,1);
+  f.player.setSettings(saved);
+  f.player.update(video,f.id);
+  assert.equal(f.jobs.at(-1).enabled, true);
+  assert.equal(f.jobs.at(-1).kind,"official");
+});
+
+test("switches allow conversion independently of AI and never silently replace conversion with paid generation",async () => {
+  const f = mountPlayer([{language:"zh-hant",id:"traditional"}]);
+  const video = {readyState:4, closest: () => ({querySelector:()=>null})};
+  const saved = {...config.DEFAULT_SETTINGS, secondarySubtitleLanguage:"zh-hans", aiTranslationEnabled:false,
+    subtitleMenuEnabled:false};
+  f.player.setSettings(saved);
+  f.player.update(video,f.id);
+  await new Promise(resolve => setImmediate(resolve));
+  f.player.update(video,f.id);
+  assert.equal(f.jobs.at(-1).enabled,true);
+  assert.equal(f.jobs.at(-1).target,"zh-hans");
+  assert.equal((await f.player.setFromPopup({watchId:f.id,kind:"ai",target:"fr",source:"en"})).error,"disabled");
+  f.player.setSettings({...saved, aiTranslationEnabled:true, chineseConversionEnabled:false});
+  f.player.update(video,f.id);
+  assert.equal(f.jobs.at(-1).enabled,false);
+  assert.equal(f.player.needsUpdate(),false);
+  assert.equal((await f.player.setFromPopup({watchId:f.id,kind:"ai",target:"zh-hans",source:"en"})).error,"disabled");
+  f.player.setSettings(saved);
+  f.player.update(video,f.id);
+  assert.equal(f.jobs.at(-1).enabled,true);
+});
+
+test("turning off custom style restores defaults temporarily and keeps the saved offsets", async () => {
+  const f = mountPlayer();
+  const video = {readyState:4,isConnected:true,closest:()=>({querySelector:()=>null}),
+    getBoundingClientRect:()=>({left:0,right:1280,top:0,bottom:720})};
+  await f.player.setFromPopup({watchId:f.id,kind:"ai",target:"th",source:"en"});
+  f.setText("First");
+  f.setAnchor({getBoundingClientRect:()=>({top:550,bottom:620})});
+  const saved = {...config.DEFAULT_SETTINGS, secondarySubtitleLanguage:"th", translationOffset:5, translationFontSize:46};
+  f.player.setSettings(saved);
+  f.player.update(video, f.id);
+  assert.equal(f.layer.style.top,"506px");
+  f.player.setSettings({...saved,subtitleStyleEnabled:false});
+  assert.equal(f.layer.style.top,"542px");
+  assert.equal(f.field("#nch-translate-size").value,30);
+  assert.equal(f.player.moveSubtitle("w"),null);
+  f.player.setSettings(saved);
+  assert.equal(f.layer.style.top,"506px");
+  assert.equal(f.field("#nch-translate-size").value,46);
 });

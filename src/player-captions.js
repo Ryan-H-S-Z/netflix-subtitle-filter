@@ -3,35 +3,37 @@
   const CAPTION_LAYER = '.player-timedtext, [data-uia="player-timedtext"]';
   const CAPTION_LINES = '.player-timedtext-text-container, [data-uia="player-timedtext-text-container"]';
 
-  function findAnchor(video, placement) {
+  // Measure once per player layout. Netflix may use separate containers for
+  // each row, or wrap text inside a single container. Text fragments distinguish
+  // the latter from a tall single line without assuming a particular font size.
+  function measure(video, frame) {
     const scope = video.closest?.('.watch-video, [data-uia="player"]') || video.ownerDocument;
-    const layers = Array.from(scope?.querySelectorAll(CAPTION_LAYER) || []);
     const lines = Array.from(scope?.querySelectorAll(CAPTION_LINES) || []);
-    lines.push(...layers.filter(layer => !layer.querySelector(CAPTION_LINES)));
-    const frame = video.getBoundingClientRect?.();
-    let anchor = null;
-    const below = placement === "below";
-    let anchorEdge = below ? -Infinity : Infinity;
+    if (!lines.length) lines.push(...scope?.querySelectorAll(CAPTION_LAYER) || []);
+    let top = Infinity, bottom = -Infinity, rowHeight = 0;
+    const limit = (frame.bottom - frame.top) / 2;
     for (const line of lines) {
-      if (!line.getClientRects().length || line.checkVisibility?.({
+      if (!line.textContent?.trim() || line.checkVisibility?.({
         checkOpacity: true, checkVisibilityCSS: true
       }) === false) continue;
-      const box = frame && line.getBoundingClientRect();
-      if (box && (box.right <= frame.left || box.left >= frame.right || box.bottom <= frame.top || box.top >= frame.bottom)) continue;
-      const text = line.innerText?.trim();
-      if (text) {
-        const edge = below ? box?.bottom : box?.top;
-        if (!anchor || (below ? edge > anchorEdge : edge < anchorEdge)) {
-          anchor = line;
-          anchorEdge = edge;
-        }
-      }
+      const box = line.getBoundingClientRect();
+      if (!box.height || box.height >= limit || box.right <= frame.left || box.left >= frame.right
+        || box.bottom <= frame.top || box.top >= frame.bottom) continue;
+      const range = video.ownerDocument.createRange();
+      range.selectNodeContents(line);
+      const fragments = Array.from(range.getClientRects()).filter(rect => rect.width && rect.height);
+      // Inline spans and their text can produce multiple rects on the same row.
+      const wrapped = fragments.length > 1 && Math.max(...fragments.map(rect => rect.top))
+        >= Math.min(...fragments.map(rect => rect.bottom));
+      rowHeight = Math.max(rowHeight, wrapped ? box.height / 2 : box.height);
+      top = Math.min(top, box.top);
+      bottom = Math.max(bottom, box.bottom);
     }
-    return anchor;
+    if (!rowHeight || bottom - top >= limit) return null;
+    return { top: Math.min(top, bottom - 2 * rowHeight), bottom };
   }
 
-  // Netflix may insert the first caption after the translated cue, or wrap it
-  // onto another line when controls settle. Observe only this startup window.
+  // Wait briefly for a late first caption. The caller disconnects on success.
   function watchStartup(video, check) {
     const scope = video.closest?.('.watch-video, [data-uia="player"]') || video.parentElement;
     if (!scope) return;
@@ -54,7 +56,6 @@
       }
     });
     observer.observe(scope, {subtree:true, childList:true, characterData:true, attributes:true, attributeFilter:["style","class"]});
-    schedule();
     const timer = setTimeout(stop, 3000);
     function stop() {
       observer.disconnect();
@@ -64,5 +65,5 @@
     return stop;
   }
 
-  root.NetflixPlayerCaptions = Object.freeze({ findAnchor, watchStartup });
+  root.NetflixPlayerCaptions = Object.freeze({ measure, watchStartup });
 })(globalThis);

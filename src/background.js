@@ -536,21 +536,63 @@ chrome.runtime.onInstalled.addListener(() => {
   ignoreTaskFailure(enqueue(cleanupLegacyWeeklySettings));
 });
 
+// Read the preference lazily once per worker, then follow changes without a
+// storage read for every card batch. Keep cancellation scoped to one document.
+let catalogEnabled;
+let catalogSettingRead;
+const catalogRequests = new Map();
+
+async function isCatalogEnabled() {
+  if (catalogEnabled === undefined) {
+    catalogSettingRead ??= chrome.storage.sync.get("serverCatalogEnabled")
+      .then(settings => { catalogEnabled ??= settings.serverCatalogEnabled !== false; })
+      .finally(() => { catalogSettingRead = null; });
+    await catalogSettingRead;
+  }
+  return catalogEnabled;
+}
+
+chrome.storage.onChanged?.addListener((changes, area) => {
+  if (area !== "sync" || !changes.serverCatalogEnabled) return;
+  catalogEnabled = changes.serverCatalogEnabled.newValue !== false;
+  if (!catalogEnabled) {
+    for (const controller of catalogRequests.keys()) controller.abort();
+  }
+});
+
 async function requestCatalog(data, sender) {
   const url = new URL(sender.url);
   if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || url.origin !== "https://www.netflix.com"
     || !config.isCardFilterPath(url.pathname, true)) return null;
-  const {subtitleServiceToken} = await chrome.storage.session.get("subtitleServiceToken");
-  if (!subtitleServiceToken) return null;
-  const response = await fetch("https://service.zkteco.co.th:19999/netflix-subtitles/v1/catalog", {
-    method:"POST", credentials:"omit", redirect:"error", signal:AbortSignal.timeout(3500),
-    headers:{Authorization:"Bearer " + subtitleServiceToken, "Content-Type":"application/json"},
-    body:JSON.stringify(data)
-  });
-  return response.ok ? response.json() : null;
+  const controller = new AbortController();
+  catalogRequests.set(controller, sender.documentId);
+  const timeout = setTimeout(() => controller.abort(), 3500);
+  try {
+    if (!await isCatalogEnabled() || controller.signal.aborted) return null;
+    const {subtitleServiceToken} = await chrome.storage.session.get("subtitleServiceToken");
+    if (!subtitleServiceToken || controller.signal.aborted) return null;
+    const response = await fetch("https://service.zkteco.co.th:19999/netflix-subtitles/v1/catalog", {
+      method:"POST", credentials:"omit", redirect:"error", signal:controller.signal,
+      headers:{Authorization:"Bearer " + subtitleServiceToken, "Content-Type":"application/json"},
+      body:JSON.stringify(data)
+    });
+    return response.ok ? await response.json() : null;
+  } finally {
+    clearTimeout(timeout);
+    catalogRequests.delete(controller);
+  }
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "NCH_CANCEL_CATALOG_SERVICE") {
+    if (sender.id === chrome.runtime.id && sender.frameId === 0 && sender.documentId) {
+      for (const [controller, documentId] of catalogRequests) {
+        if (documentId === sender.documentId) controller.abort();
+      }
+    }
+    sendResponse(null);
+    return;
+  }
   if (message?.type === "NCH_CATALOG_SERVICE") {
     requestCatalog(message.data, sender).then(sendResponse, () => sendResponse(null));
     return true;

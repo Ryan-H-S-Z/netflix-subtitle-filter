@@ -2,15 +2,15 @@
   "use strict";
 
   const messages = {
-    off: "可同时显示 Netflix 原字幕和第二字幕。选择 AI 整轨翻译会将片名和原字幕发送给 OpenAI，按 API 用量计费。",
+    off: "已关闭",
     waiting: "正在等待播放器。",
     source_unavailable: "本片没有可读取的所选原字幕，请选择另一种原字幕。",
-    bulk_loading: "正在读取整条官方字幕…",
+    bulk_loading: "正在读取字幕…",
     bulk_unavailable: "暂未取得完整文本字幕。可重新加载影片页后再试，或选择其他原字幕。",
     bulk_invalid: "此字幕轨超过整轨翻译支持的大小。",
-    bulk_progress: "正在读取缓存或生成整轨字幕",
-    bulk_ready: "整轨翻译已就绪",
-    official_ready: "Netflix 官方第二字幕已就绪",
+    bulk_progress: "正在处理字幕",
+    bulk_ready: "翻译已完成",
+    official_ready: "官方字幕已加载",
     cancelled: "已取消生成字幕。",
     service_token_missing: "请在插件设置中填写服务访问令牌，然后重试。",
     service_token_invalid: "服务访问令牌无效，请重新填写。",
@@ -53,28 +53,66 @@
     const controls = document.createElement("section");
     controls.className = "translation-controls";
     controls.innerHTML = `
-      <h2>第二字幕</h2>
-      <div class="row spread"><label for="nch-translate-target">第二语言</label><select id="nch-translate-target"></select></div>
-      <div class="row spread" id="nch-source-row"><label for="nch-translate-source">翻译原字幕</label><select id="nch-translate-source">
-        <option value="original">原语言或默认字幕</option><option value="current">Netflix 当前字幕</option>
-        <option value="en">英语</option><option value="th">泰语</option>
-      </select></div>
-      <div class="row"><button type="button" class="accent" id="nch-translate-start">开始整轨翻译</button>
-        <button type="button" id="nch-translate-stop" hidden>关闭第二字幕</button></div>
-      <div class="row spread"><label for="nch-translate-side">第二字幕位置</label><select id="nch-translate-side">
-        <option value="above">原字幕上方</option><option value="below">原字幕下方</option>
-      </select></div>
-      <div class="row spread"><label for="nch-translate-height">高度微调</label>
-        <input type="range" id="nch-translate-height" min="-25" max="25" step="1"><output class="value" for="nch-translate-height"></output></div>
-      <div class="row spread"><label for="nch-translate-size">第二字幕字号</label>
-        <input type="range" id="nch-translate-size" min="16" max="72" step="1"><output class="value" for="nch-translate-size"></output></div>
-      <p class="translation-status" role="status"></p>
-      <details id="nch-quality"><summary>播放清晰度</summary>
-        <div class="row spread"><label for="nch-quality-choice">本次播放</label><select id="nch-quality-choice"></select></div>
-        <p id="nch-quality-status" role="status"></p>
-        <a href="https://www.netflix.com/settings/playback" target="_blank" rel="noopener noreferrer">Netflix 播放设置</a>
+      <details id="nch-secondary" name="nch-panel" open>
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M6 11h3m3 0h6M6 15h6m3 0h3"/></svg>
+          第二字幕<small id="nch-selected"></small>
+        </summary>
+        <div class="group-body">
+          <div class="field">
+            <label for="nch-translate-target">字幕语言</label>
+            <select id="nch-translate-target"></select>
+          </div>
+          <div class="field" id="nch-source-row">
+            <label for="nch-translate-source">翻译来源</label>
+            <select id="nch-translate-source">
+              <option value="original">原语言（自动）</option><option value="current">Netflix 当前字幕</option>
+              <option value="en">英语</option><option value="th">泰语</option>
+            </select>
+          </div>
+          <div class="subtitle-actions">
+            <button type="button" class="accent" id="nch-translate-start">开始 AI 翻译</button>
+            <button type="button" id="nch-translate-stop" aria-label="关闭第二字幕" hidden>关闭</button>
+            <p class="translation-status" role="status" hidden></p>
+          </div>
+          <p id="nch-billing" hidden>AI 翻译会向 OpenAI 发送片名和字幕，按量计费。</p>
+        </div>
+      </details>
+      <details id="nch-style" name="nch-panel">
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18 8 5l5 13M5 13h6m10 5v-7m0 3.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z"/></svg>
+          字幕样式<small id="nch-style-summary"></small>
+        </summary>
+        <div class="group-body">
+          <div class="field">
+            <label for="nch-translate-side">位置</label><select id="nch-translate-side">
+              <option value="above">原字幕上方</option><option value="below">原字幕下方</option>
+            </select>
+          </div>
+          <div class="field"><label for="nch-translate-height">高度微调</label>
+            <div class="slider"><input type="range" id="nch-translate-height" min="-25" max="25" step="1"><output class="value" for="nch-translate-height"></output></div></div>
+          <div class="field"><label for="nch-translate-size">字号</label>
+            <div class="slider"><input type="range" id="nch-translate-size" min="16" max="72" step="1"><output class="value" for="nch-translate-size"></output></div></div>
+        </div>
+      </details>
+      <details id="nch-quality" name="nch-panel">
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
+          播放清晰度
+        </summary>
+        <div class="group-body">
+          <div class="field"><label for="nch-quality-choice">目标画质</label><select id="nch-quality-choice"></select></div>
+          <p id="nch-quality-status" role="status"></p>
+          <a href="https://www.netflix.com/settings/playback" target="_blank" rel="noopener noreferrer">Netflix 播放设置 ↗</a>
+        </div>
       </details>`;
     shadow.getElementById("watch-controls").prepend(controls);
+    const secondaryControls = controls.querySelector("#nch-secondary");
+    const styleControls = controls.querySelector("#nch-style");
+    const selectedLabel = controls.querySelector("#nch-selected");
+    const styleSummary = controls.querySelector("#nch-style-summary");
+    const billing = controls.querySelector("#nch-billing");
+    const qualityControls = controls.querySelector("#nch-quality");
     const start = controls.querySelector("#nch-translate-start");
     const stop = controls.querySelector("#nch-translate-stop");
     const sourceRow = controls.querySelector("#nch-source-row");
@@ -128,56 +166,20 @@
     let lastPairTracks, lastPairLanguage, lastPairSource;
 
 
-    const quality = controls.querySelector("#nch-quality");
-    const qualityChoice = controls.querySelector("#nch-quality-choice");
-    const qualityStatus = controls.querySelector("#nch-quality-status");
-    let qualityRequest = 0;
-    let qualityApplied = 0;
-    let qualityNote = "";
-    let nextQualitySample = 0;
-    let frameStats = "";
-    function showQuality() {
-      if (!quality.open || panel.hidden) return;
-      if (Date.now() >= nextQualitySample) {
-        nextQualitySample = Date.now() + 1000;
-        const frames = currentVideo?.getVideoPlaybackQuality?.();
-        frameStats = frames?.totalVideoFrames ? ` · 累计丢帧 ${frames.droppedVideoFrames}/${frames.totalVideoFrames}` : "";
-      }
-      const dimensions = currentVideo?.videoWidth ? currentVideo.videoWidth + " × " + currentVideo.videoHeight : "读取中";
-      const message = "当前视频：" + dimensions + frameStats + (qualityNote ? " · " + qualityNote : "");
-      if (qualityStatus.textContent !== message) qualityStatus.textContent = message;
-    }
-    async function queryQuality(height = 0) {
-      const video = currentVideo, watchId = getVideoId(), request = ++qualityRequest;
-      qualityChoice.disabled = true;
-      qualityNote = "读取可选清晰度中";
-      showQuality();
-      const result = await root.NetflixSubtitleAssets.videoQuality(video, watchId, height).catch(() => null);
-      if (request !== qualityRequest || video !== currentVideo || watchId !== getVideoId()) return;
-      const heights = (result?.heights || []).filter(h => Number.isSafeInteger(h) && h > 0 && h <= 8640);
-      if (result?.status === "requested") qualityApplied = height;
-      qualityChoice.replaceChildren(new Option(qualityApplied ? "自动（刷新播放页）" : "自动", "0"),
-        ...heights.map(h => new Option(h === 2160 ? "4K（2160p）" : h + "p", String(h))));
-      qualityChoice.value = String(qualityApplied);
-      qualityChoice.disabled = !heights.length && !qualityApplied;
-      qualityNote = !heights.length ? "播放器未提供可选清晰度" : height && result?.status !== "requested" ? "切换请求未被接受"
-        : qualityApplied ? "已请求 " + qualityApplied + "p" : "";
-      showQuality();
-    }
-    quality.addEventListener("toggle", () => { if (quality.open) void queryQuality(); });
-    qualityChoice.addEventListener("change", () => {
-      const targetHeight = Number(qualityChoice.value);
-      if (targetHeight) void queryQuality(targetHeight);
-      else if (qualityApplied) window.location.reload();
+    const quality = root.NetflixPlayerQuality.create({
+      controls, panel, getVideoId, videoQuality: root.NetflixSubtitleAssets.videoQuality
     });
+
+    function menuEnabled() {
+      return settingsSnapshot.secondaryEnabled && settingsSnapshot.subtitleMenuEnabled;
+    }
+
+    function refreshMenu() {
+      if (menuEnabled()) nativeMenu.update();
+    }
 
     function readPlayerMetadata(video, watchId, requested) {
       if (watchId !== metadataWatch || video !== metadataVideo) {
-        nextQualitySample = 0;
-        frameStats = "";
-        qualityApplied = 0;
-        qualityNote = "";
-        if (quality.open && video?.readyState) void queryQuality();
         metadataRequest?.abort();
         metadataRequest = null;
         menuCheckUntil = Date.now() + 2000;
@@ -198,7 +200,7 @@
           if (metadataRequest === aborter && getVideoId() === watchId) {
             if (result?.tracks?.length || !metadata.tracks?.length) metadata = result || {};
             updatePickers();
-            nativeMenu.update();
+            refreshMenu();
             onUpdate?.();
           }
         }).catch(() => {}).finally(() => {
@@ -302,21 +304,41 @@
       });
     }
 
-    function checkStartupOverlap() {
-      if (!placement?.visible || layer.hidden || !currentVideo?.isConnected
-        || enabledFor !== getVideoId() || document.fullscreenElement !== placement.fullscreen) return;
-      const anchor = root.NetflixPlayerCaptions.findAnchor(currentVideo, side.value)?.getBoundingClientRect();
-      if (!anchor || anchor.height <= 0 || anchor.height >= placement.frameHeight / 2) return;
+    function resetPlacement() {
+      stopStartupCheck?.();
+      stopStartupCheck = null;
+      placement = null;
+    }
+
+    function calibrate() {
+      const p = placement;
+      if (!p || p.calibrated || !currentVideo?.isConnected || p.video !== currentVideo
+        || p.watchId !== getVideoId() || p.fullscreen !== document.fullscreenElement) return;
+      const anchor = root.NetflixPlayerCaptions.measure(currentVideo, p);
+      if (!anchor) return;
+      const edge = p.above ? anchor.top - 8 : anchor.bottom + 8;
+      // A title card at the very top is not a useful reference for dialogue.
+      if (p.above && edge - p.top < Number(size.value) * 1.5) return;
+      p.edge = edge;
+      p.calibrated = true;
+      stopStartupCheck?.();
+      stopStartupCheck = null;
+    }
+
+    function placeCaption() {
+      const { edge, top, bottom, above } = placement;
+      const y = edge - (bottom - top) * Number(height.value) / 100;
+      positionLayer(y, top, bottom, above);
+    }
+
+    function onFirstCaption() {
+      if (!placement || placement.calibrated || layer.hidden) return;
+      calibrate();
+      if (!placement.calibrated) return;
+      // Don't shift a visible line unless the reserved space is already in use.
+      const { above, edge } = placement;
       const box = layer.getBoundingClientRect();
-      if (box.bottom <= anchor.top || box.top >= anchor.bottom) return;
-      const { above, frameTop, frameHeight } = placement;
-      const gap = 8;
-      let target = above ? anchor.top - gap - box.height : anchor.bottom + gap;
-      if (target < frameTop) target = anchor.bottom + gap;
-      else if (target + box.height > frameTop + frameHeight) target = anchor.top - gap - box.height;
-      const edge = above ? target + box.height : target;
-      placement.fraction = (edge - frameTop) / frameHeight + Number(height.value) / 100;
-      positionLayer(edge, frameTop, frameTop + frameHeight, above);
+      if (above ? box.bottom > edge : box.top < edge) placeCaption();
     }
 
     function positionLayer(y, top, bottom, above) {
@@ -337,11 +359,8 @@
         caption.style.removeProperty("padding");
       }
       if ((!text && !images) || !currentVideo?.isConnected) {
-        if (placement) placement.visible = false;
-        if (!active || !currentVideo?.isConnected) {
-          stopStartupCheck?.();
-          placement = null;
-        }
+        if (layoutDirty || !active || !currentVideo?.isConnected || placement?.video !== currentVideo
+          || placement?.fullscreen !== document.fullscreenElement) resetPlacement();
         if (!layer.hidden) layer.hidden = true;
         if (active && currentVideo?.isConnected && document.fullscreenElement === currentVideo && nativeElement?.parentNode === currentVideo) {
           if (nativeCue?.track === nativeElement.track) nativeElement.track.removeCue(nativeCue);
@@ -353,6 +372,7 @@
       const above = side.value === "above";
       const offset = Number(height.value);
       if (document.fullscreenElement === currentVideo) {
+        resetPlacement();
         layer.hidden = true;
         if (text) renderVideoFullscreen(currentVideo, text, (above ? 79 : 94) - offset);
         else {
@@ -362,36 +382,38 @@
         return;
       }
       clearNative();
-      const frame = currentVideo.getBoundingClientRect();
-      const top = Math.max(0, frame.top);
-      const bottom = Math.min(window.innerHeight, frame.bottom);
-      const left = Math.max(0, frame.left);
-      const width = Math.min(window.innerWidth, frame.right) - left;
-      const frameHeight = bottom - top;
-      if (width <= 0 || frameHeight <= 0) {
-        layer.hidden = true;
-        return;
-      }
-      // Snapshot a relative position for each cue. Netflix can create or move its
-      // caption element after our cue is visible, especially when controls fade.
+      // Keep the same baseline across dialogue changes, gaps and control fades.
+      // User offsets are relative to that baseline and never trigger remeasurement.
       const fullscreen = document.fullscreenElement;
-      if (!placement || placement.video !== currentVideo || placement.watchId !== enabledFor
-        || placement.fullscreen !== fullscreen || placement.above !== above) {
-        stopStartupCheck?.();
-        placement = { video: currentVideo, watchId: enabledFor, fullscreen, above, fraction: above ? 0.74 : 0.94 };
-        stopStartupCheck = root.NetflixPlayerCaptions.watchStartup?.(currentVideo, checkStartupOverlap);
-      }
-      placement.frameTop = top;
-      placement.frameHeight = frameHeight;
-      if (!placement.visible || placement.text !== text || placement.end !== displayed.nextCueTime
-        || placement.image !== images?.[0]) {
-        const anchor = root.NetflixPlayerCaptions.findAnchor(currentVideo, side.value)?.getBoundingClientRect();
-        if (anchor && anchor.height > 0 && anchor.height < frameHeight / 2 && anchor.bottom > top && anchor.top < bottom) {
-          placement.fraction = ((above ? anchor.top - 8 : anchor.bottom + 8) - top) / frameHeight;
+      if (placement && (placement.video !== currentVideo || placement.watchId !== enabledFor
+        || placement.fullscreen !== fullscreen || placement.above !== above)) resetPlacement();
+      if (!placement || layoutDirty) {
+        const frame = currentVideo.getBoundingClientRect();
+        const top = Math.max(0, frame.top);
+        const bottom = Math.min(window.innerHeight, frame.bottom);
+        const left = Math.max(0, frame.left);
+        const right = Math.min(window.innerWidth, frame.right);
+        layoutDirty = false;
+        if (right <= left || bottom <= top) {
+          resetPlacement();
+          layer.hidden = true;
+          return;
         }
-        Object.assign(placement, { visible: true, text, end: displayed.nextCueTime, image: images?.[0] });
+        if (!placement || placement.top !== top || placement.bottom !== bottom
+          || placement.left !== left || placement.right !== right) {
+          resetPlacement();
+          placement = { video: currentVideo, watchId: enabledFor, fullscreen, above, top, bottom, left, right,
+            calibrated: false, edge: top + (bottom - top) * (above ? 0.74 : 0.94) };
+        }
       }
-      const y = top + frameHeight * (placement.fraction - offset / 100);
+      if (!placement.calibrated) {
+        calibrate();
+        if (!placement.calibrated && !stopStartupCheck) {
+          stopStartupCheck = root.NetflixPlayerCaptions.watchStartup?.(currentVideo, onFirstCaption);
+        }
+      }
+      const { left, right } = placement;
+      const width = right - left;
       if (images) showImages(displayed.imageTrack, images, width);
       else if (caption.textContent !== text) caption.textContent = text;
       // Keep long lines inside the video as the caption center moves sideways.
@@ -399,13 +421,23 @@
       layer.style.left = (left + width * (inset + horizontalOffset / 100)) + "px";
       layer.style.width = (width * (1 - 2 * inset)) + "px";
       layer.hidden = false;
-      positionLayer(y, top, bottom, above);
+      placeCaption();
     }
 
     function optionDetails() {
       const option = target.selectedOptions[0];
       return { kind: option?.dataset.kind || "ai", target: option?.dataset.language || defaults.translationTarget,
         trackId: option?.dataset.trackId || "" };
+    }
+
+    function syncActions() {
+      const choice = optionDetails();
+      const matches = enabledFor && choice.kind === activeKind && choice.target === activeTarget
+        && (activeKind === "official" ? choice.trackId === activeTrackId : sourceRow.hidden || source.value === activeSource);
+      const running = ["waiting", "bulk_loading", "bulk_progress", "bulk_ready", "official_ready"].includes(displayed.status);
+      start.hidden = Boolean(matches && running);
+      billing.hidden = sourceRow.hidden || start.hidden;
+      secondaryControls.dataset.draft = String(Boolean(enabledFor && !matches));
     }
 
     function selectOption(kind, language, trackId = "") {
@@ -415,15 +447,23 @@
       const byLanguage = choices.find(option => option.dataset.language === language)
         || choices.find(option => config.matchOfficialLanguage([{ language: option.dataset.language }], language));
       target.value = (exact || byLanguage || choices[0])?.value || "";
+      start.disabled = target.disabled = !target.selectedOptions.length;
+      if (start.disabled) {
+        sourceRow.hidden = billing.hidden = true;
+        start.hidden = false;
+        start.textContent = "暂无可用字幕";
+        return;
+      }
       const official = optionDetails().kind === "official";
       const convert = config.traditionalSource(metadata.tracks || [], optionDetails().target);
       sourceRow.hidden = official || Boolean(convert);
-      start.textContent = official ? "加载官方字幕" : convert ? "繁体转简体中文" : "开始 AI 整轨翻译";
+      start.textContent = official ? "加载官方字幕" : convert ? "繁体转简体" : "开始 AI 翻译";
+      syncActions();
     }
 
     function updatePickers() {
       const available = metadata.tracks || [];
-      const signature = JSON.stringify(available);
+      const signature = JSON.stringify([available, settingsSnapshot.aiTranslationEnabled, settingsSnapshot.chineseConversionEnabled, settingsSnapshot.secondaryEnabled]);
       if (signature === pickerSignature) return;
       const previous = optionDetails();
       pickerSignature = signature;
@@ -439,6 +479,7 @@
       ai.label = "AI 整轨翻译";
       for (const item of available) add(official, "official", item.language, item.label || item.language, item.id);
       for (const item of Object.values(config.LANGUAGES)) {
+        if (!config.canGenerate(settingsSnapshot, available, item.code)) continue;
         if (config.traditionalSource(available, item.code)) add(official, "ai", item.code, "简体中文（繁体转换）");
         else if (!config.matchOfficialLanguage(available, item.code)) add(ai, "ai", item.code, item.label);
       }
@@ -455,7 +496,7 @@
     }
 
     function translate(texts, targetLanguage, context, promptInfo) {
-      if (activeKind !== "ai" || !enabledFor || enabledFor !== getVideoId()) return { ok: false, error: "permission" };
+      if (!settingsSnapshot.aiTranslationEnabled || activeKind !== "ai" || !enabledFor || enabledFor !== getVideoId()) return { ok: false, error: "permission" };
       return chrome.runtime.sendMessage({
         type: "NCH_TRANSLATE_CUES", texts, target: targetLanguage, context,
         title: (promptInfo.title || "").trim().slice(0, 180) || undefined, sourceLanguage: promptInfo.sourceLanguage
@@ -463,14 +504,19 @@
     }
 
     async function translateTrack(track, stillActive, onProgress) {
+      // Validate the actual source too. It may differ from the inventory seen
+      // by the popup while Netflix was still initializing its tracks.
+      const allowed = () => stillActive() && String(getVideoId()) === track.watchId
+        && config.canGenerate(settingsSnapshot, [{ language: track.source }], track.target);
+      if (!allowed()) return {ok:false,error:"cancelled"};
       const lookup = await chrome.runtime.sendMessage({type:"NCH_TRACK_LOOKUP", track});
       if (!lookup?.missing) return lookup;
-      if (!stillActive() || String(getVideoId()) !== track.watchId) return {ok:false,error:"cancelled"};
+      if (!allowed()) return {ok:false,error:"cancelled"};
       const port = chrome.runtime.connect({ name: "nch-track-generation" });
       return new Promise(resolve => {
         port.onDisconnect.addListener(() => { void chrome.runtime.lastError; resolve({ok:false,error:"network"}); });
         port.onMessage.addListener(message => {
-          if (!stillActive()) {
+          if (!allowed()) {
             resolve({ok:false,error:"cancelled"}); port.disconnect(); return;
           }
           if (message.entries) onProgress(message.entries);
@@ -506,10 +552,15 @@
       const progress = result.total ? `（${result.done}/${result.total} 条）` : "";
       const batches = result.status === "bulk_progress" && result.inFlight ? ` · ${result.inFlight} 批处理中` : "";
       const message = (assetReasons[result.reason] || messages[result.reason] || messages[result.status] || messages.api) + progress + batches;
-      if (status.textContent !== message) status.textContent = message;
+      if (status.textContent !== message) {
+        status.hidden = result.status === "off";
+        status.dataset.error = String(!["off", "waiting", "bulk_loading", "bulk_progress", "bulk_ready", "official_ready"].includes(result.status));
+        status.textContent = message;
+        syncActions();
+      }
       if (paint) {
-        layoutDirty = false;
         render();
+        layoutDirty = false;
       }
     }
     const bulk = root.NetflixSubtitlePretranslation.createController({
@@ -517,27 +568,57 @@
     });
     window.addEventListener("nch-subtitle-asset-ready", bulk.noteAsset);
 
-    function setSettings(settings) {
-      settingsSnapshot = settings;
+    function setSettings(values) {
+      const previous = settingsSnapshot;
+      const settings = settingsSnapshot = { ...defaults, ...values };
+      secondaryControls.hidden = !settings.secondaryEnabled;
+      styleControls.hidden = !settings.secondaryEnabled || !settings.subtitleStyleEnabled;
+      controls.hidden = !settings.secondaryEnabled && !settings.qualityEnabled;
+      quality.update(currentVideo, getVideoId(), settings.qualityEnabled);
+      if (!menuEnabled()) nativeMenu.dispose?.();
+      else if (!previous.subtitleMenuEnabled || !previous.secondaryEnabled) {
+        nextMenuCheck = 0;
+        menuCheckUntil = Date.now() + 2000;
+      }
+      if (!settings.secondaryEnabled && !(settings.autoSubtitlesEnabled && settings.primarySubtitleLanguage)) {
+        metadataRequest?.abort();
+        metadataRequest = null;
+        metadataRetry = 0;
+      }
+      if (["secondaryEnabled", "aiTranslationEnabled", "chineseConversionEnabled"].some(key => previous[key] !== settings[key])) {
+        commandRevision++;
+        secondaryApplied = "";
+        nextMenuCheck = 0;
+      }
+      if (enabledFor && (!settings.secondaryEnabled
+        || (activeKind === "ai" && !config.canGenerate(settings, metadata.tracks || [], activeTarget))
+        || (previous.secondarySubtitleLanguage && !settings.secondarySubtitleLanguage))) {
+        activate("off");
+        secondaryApplied = "";
+        bulk.update({ video: currentVideo, watchId: getVideoId(), enabled: false });
+        present({ status: "off", text: "" });
+      }
       updatePickers();
       if (!enabledFor) {
         const preferred = settings.translationSource;
         source.value = [...source.options].some(option => option.value === preferred) ? preferred : "original";
         selectOption("", settings.translationTarget || defaults.translationTarget);
       }
-      side.value = settings.translationPlacement === "below" ? "below" : "above";
-      fontColor = /^#[0-9a-f]{6}$/i.test(settings.translationFontColor) ? settings.translationFontColor : defaults.translationFontColor;
-      textBackground = settings.translationBackground === false ? "transparent" : "rgba(0, 0, 0, .68)";
+      const style = settings.subtitleStyleEnabled ? settings : defaults;
+      side.value = style.translationPlacement === "below" ? "below" : "above";
+      fontColor = /^#[0-9a-f]{6}$/i.test(style.translationFontColor) ? style.translationFontColor : defaults.translationFontColor;
+      textBackground = style.translationBackground === false ? "transparent" : "rgba(0, 0, 0, .68)";
       layer.style.setProperty("--translation-color", fontColor);
       layer.style.setProperty("--translation-background", textBackground);
-      horizontalOffset = bounded(settings.translationHorizontalOffset, -25, 25, 0);
-      height.value = bounded(settings.translationOffset, -25, 25, defaults.translationOffset);
-      size.value = bounded(settings.translationFontSize, 16, 72, defaults.translationFontSize);
+      horizontalOffset = bounded(style.translationHorizontalOffset, -25, 25, 0);
+      height.value = bounded(style.translationOffset, -25, 25, defaults.translationOffset);
+      size.value = bounded(style.translationFontSize, 16, 72, defaults.translationFontSize);
       previewStyle();
     }
 
     function moveSubtitle(key) {
-      if (!enabledFor || enabledFor !== getVideoId()) return null;
+      if (!settingsSnapshot.shortcutsEnabled || !settingsSnapshot.subtitleStyleEnabled
+        || !enabledFor || enabledFor !== getVideoId()) return null;
       if (key === "w" || key === "s") {
         height.value = bounded(Number(height.value) + (key === "w" ? 1 : -1), -25, 25, 0);
         previewStyle();
@@ -550,6 +631,7 @@
     }
 
     function previewStyle() {
+      styleSummary.textContent = (side.value === "below" ? "下方" : "上方") + " · " + size.value + " px";
       height.nextElementSibling.value = height.value + "%";
       size.nextElementSibling.value = size.value + "px";
       layer.style.setProperty("--translation-size", size.value + "px");
@@ -557,7 +639,7 @@
     }
 
     function applyPair(video, watchId, details) {
-      if (!video?.readyState || !watchId) return;
+      if (!settingsSnapshot.autoSubtitlesEnabled || !video?.readyState || !watchId) return;
       const tracks = details.tracks || [];
       const primary = settingsSnapshot.primarySubtitleLanguage || "";
       if (!primary) primaryApplied = "";
@@ -574,6 +656,7 @@
           }
         });
       }
+      if (!settingsSnapshot.secondaryEnabled) return;
       const language = settingsSnapshot.secondarySubtitleLanguage || "";
       if (!language) {
         if (secondaryApplied) activate("off", "", "", "");
@@ -590,7 +673,11 @@
         && tracks.find(track => track.id === activeTrackId && track.language === language);
       const official = selected || config.matchOfficialLanguage(tracks, language);
       const kind = official ? "official" : "ai";
-      if (!official && !Object.hasOwn(config.LANGUAGES, language)) return;
+      if (!official && (!Object.hasOwn(config.LANGUAGES, language) || !config.canGenerate(settingsSnapshot, tracks, language))) {
+        secondaryApplied = "disabled";
+        if (enabledFor) activate("off");
+        return;
+      }
       const signature = JSON.stringify([language, kind, official?.id, settingsSnapshot.translationSource]);
       if (signature === secondaryApplied) return;
       secondaryApplied = signature;
@@ -604,9 +691,10 @@
       activeTrackId = kind === "official" ? trackId || "" : "";
       activeSource = kind === "ai" ? original : "current";
       stop.hidden = !enabledFor;
+      selectedLabel.textContent = enabledFor ? config.LANGUAGES[activeTarget]?.label || activeTarget : "";
       if (enabledFor) {
-        selectOption(kind, activeTarget, activeTrackId);
         if (kind === "ai") source.value = activeSource;
+        selectOption(kind, activeTarget, activeTrackId);
       }
     }
 
@@ -615,17 +703,19 @@
         commandRevision++;
         enabledFor = null;
         activeKind = "off";
+        selectedLabel.textContent = "";
         stop.hidden = true;
         setSettings(settingsSnapshot);
       }
       currentVideo = video;
-      showQuality();
-      const wantsPair = settingsSnapshot.primarySubtitleLanguage || settingsSnapshot.secondarySubtitleLanguage;
-      const details = readPlayerMetadata(video, watchId, !panel.hidden || Boolean(wantsPair && (!metadata.tracks?.length
-        || (settingsSnapshot.primarySubtitleLanguage && primaryApplied !== settingsSnapshot.primarySubtitleLanguage)
-        || (settingsSnapshot.secondarySubtitleLanguage && !secondaryApplied))));
+      quality.update(video, watchId, settingsSnapshot.qualityEnabled);
+      const { primarySubtitleLanguage, secondarySubtitleLanguage, secondaryEnabled, autoSubtitlesEnabled } = settingsSnapshot;
+      const changed = watchId !== metadataWatch || video !== metadataVideo;
+      const pairPending = autoSubtitlesEnabled && ((primarySubtitleLanguage && (changed || primaryApplied !== primarySubtitleLanguage))
+        || (secondaryEnabled && secondarySubtitleLanguage && (changed || !secondaryApplied)));
+      const details = readPlayerMetadata(video, watchId, (secondaryEnabled && !panel.hidden && secondaryControls.open) || pairPending);
       applyPair(video, watchId, details);
-      if (watchId && Date.now() >= nextMenuCheck && (Date.now() <= menuCheckUntil || nativeMenu.mounted?.())) {
+      if (watchId && menuEnabled() && Date.now() >= nextMenuCheck && (Date.now() <= menuCheckUntil || nativeMenu.mounted?.())) {
         nativeMenu.update();
         nextMenuCheck = Date.now() + 350;
       }
@@ -641,24 +731,32 @@
     // A loaded track is driven by media events and its next cue boundary.
     // Only discovery, pending jobs and visible controls need another poll.
     function needsUpdate() {
-      if (!panel.hidden || Date.now() <= menuCheckUntil || nativeMenu.mounted?.()) return true;
-      if (settingsSnapshot.primarySubtitleLanguage && primaryApplied !== settingsSnapshot.primarySubtitleLanguage) {
+      if (!panel.hidden && ((settingsSnapshot.secondaryEnabled && secondaryControls.open)
+        || (settingsSnapshot.qualityEnabled && qualityControls.open))) return true;
+      if (menuEnabled() && (Date.now() <= menuCheckUntil || nativeMenu.mounted?.())) return true;
+      if (settingsSnapshot.autoSubtitlesEnabled && settingsSnapshot.primarySubtitleLanguage && primaryApplied !== settingsSnapshot.primarySubtitleLanguage) {
         if (primaryPending || (Date.now() >= primaryRetry && Date.now() >= metadataRetry)) return true;
       }
-      if (settingsSnapshot.secondarySubtitleLanguage && !secondaryApplied) return true;
-      return Boolean(enabledFor) && !["official_ready", "bulk_ready"].includes(displayed.status);
+      if (!settingsSnapshot.secondaryEnabled) return false;
+      if (settingsSnapshot.autoSubtitlesEnabled && settingsSnapshot.secondarySubtitleLanguage && !secondaryApplied) {
+        return !primaryPending && (metadata.tracks?.length > 0 || Date.now() >= metadataRetry);
+      }
+      if (!enabledFor) return false;
+      if (displayed.status === "bulk_unavailable") return bulk.needsRetry();
+      return ["waiting", "bulk_loading", "bulk_progress"].includes(displayed.status);
     }
 
     function getState() {
       const watchId = getVideoId();
       const enabled = Boolean(watchId && enabledFor === watchId);
       // This path serves an open native subtitles menu or the extension popup.
-      const details = metadataWatch === watchId ? readPlayerMetadata(currentVideo, watchId, true) : {};
+      const details = settingsSnapshot.secondaryEnabled && metadataWatch === watchId ? readPlayerMetadata(currentVideo, watchId, true) : {};
       const available = details.tracks || [];
       return { ok: true, watchId, enabled, kind: enabled ? activeKind : "off", mode: "whole",
         source: enabled && activeKind === "ai" ? activeSource : source.value, target: enabled ? activeTarget : optionDetails().target,
         language: enabled ? activeTarget : "", trackId: enabled ? activeTrackId : "",
         currentLanguage: details.currentLanguage || "", currentTrackId: details.currentTrackId || "",
+        aiTranslationEnabled: settingsSnapshot.aiTranslationEnabled, chineseConversionEnabled: settingsSnapshot.chineseConversionEnabled,
         available, inventoryReady: Boolean(available.length),
         status: enabled ? displayed.status : "off", reason: enabled ? displayed.reason || "" : "",
         languageMismatch: enabled ? displayed.languageMismatch : undefined,
@@ -671,6 +769,7 @@
       const watchId = getVideoId();
       if (!watchId || message.watchId !== watchId) return { ok: false, error: "not_watch" };
       const kind = message.kind || (message.enabled ? "ai" : "off");
+      if (kind !== "off" && !settingsSnapshot.secondaryEnabled) return { ok: false, error: "disabled" };
       if (!["official", "ai", "off"].includes(kind)) return { ok: false, error: "invalid" };
       const revision = ++commandRevision;
       const available = getState().available;
@@ -678,6 +777,7 @@
       const official = available.find(item => item.language === requested && (!message.trackId || item.id === message.trackId));
       const original = message.source || source.value || "original";
       if (kind === "official" && !official) return { ok: false, error: "invalid" };
+      if (kind === "ai" && !config.canGenerate(settingsSnapshot, available, requested)) return { ok: false, error: "disabled" };
       if (kind === "ai" && (!Object.hasOwn(config.LANGUAGES, requested) || config.matchOfficialLanguage(available, requested)
         || (!["original", "current", "en", "th"].includes(original) && !available.some(item => item.language === original)))) {
         return { ok: false, error: "invalid" };
@@ -700,19 +800,20 @@
       activate(kind, requested, official?.id, original);
       update(metadataWatch === watchId ? currentVideo : null, watchId);
       onUpdate?.();
-      nativeMenu.update();
+      refreshMenu();
       return getState();
     }
 
     const nativeMenu = root.NetflixSecondarySubtitleMenu.create({ document, getState,
       onSelect: choice => setFromPopup({ ...choice, watchId: getVideoId(), enabled: choice.kind !== "off" }) });
     for (const event of ["pointerover", "pointerup", "focusin", "keyup"]) {
-      window.addEventListener(event, () => { menuCheckUntil = Date.now() + 2000; }, { capture: true, passive: true });
+      window.addEventListener(event, () => { if (menuEnabled()) menuCheckUntil = Date.now() + 2000; }, { capture: true, passive: true });
     }
     target.addEventListener("change", () => {
       const choice = optionDetails();
       selectOption(choice.kind, choice.target, choice.trackId);
     });
+    source.addEventListener("change", syncActions);
     start.addEventListener("click", () => setFromPopup({ ...optionDetails(), watchId: getVideoId(), enabled: true, source: source.value }));
     stop.addEventListener("click", () => setFromPopup({ kind: "off", watchId: getVideoId(), enabled: false }));
     side.addEventListener("change", () => saveSettings({ translationPlacement: side.value }));

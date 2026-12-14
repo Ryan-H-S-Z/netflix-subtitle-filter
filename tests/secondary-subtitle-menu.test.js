@@ -61,7 +61,10 @@ test("the third column lists official variants and offers AI only for missing la
   assert.deepEqual(rows.slice(0, 3).map(row => row.textContent), ["关闭", "Thai CC", "Thai"]);
   assert.equal(rows.some(row => /^AI.*泰语/.test(row.textContent)), false);
   const ai = rows.find(row => row.textContent.includes("简体中文"));
-  assert.ok(ai.textContent.startsWith("AI 整轨翻译"));
+  assert.equal(ai.dataset.nchAi,"");
+  assert.match(ai.getAttribute("aria-label"), /简体中文.*AI 翻译/);
+  assert.ok(!ai.textContent.includes("AI"));
+  assert.equal(rows[1].dataset.nchAi, undefined);
   ai.fire("click", { isTrusted: false });
   assert.deepEqual(f.chosen, []);
   ai.fire("click", { isTrusted: true });
@@ -110,4 +113,21 @@ test("opening and rerendering a native menu restores the column and keyboard nav
   f.doc.location.pathname = "/browse";
   f.menu.update();
   assert.equal(next.children.length, 2);
+});
+
+test("menu hides disabled actions, including when changed while open", () => {
+  const f = fixture();
+  f.state.available.push({language:"zh-hant", id:"hant", label:"繁體中文"});
+  f.state.aiTranslationEnabled = false;
+  f.open();
+  const labels = () => f.list.children.map(node => node.textContent);
+  assert.deepEqual(labels(), ["关闭","Thai CC","Thai","繁體中文","繁体转简体"]);
+  assert.equal(f.list.children.at(-1).dataset.nchAi, undefined);
+  f.state.chineseConversionEnabled = false;
+  f.menu.update();
+  assert.deepEqual(labels(), ["关闭","Thai CC","Thai","繁體中文"]);
+  f.state.aiTranslationEnabled = true;
+  f.menu.update();
+  assert.ok(f.list.children.some(button => button.dataset.nchAi === ""));
+  assert.ok(!labels().some(label => label.includes("简体中文")));
 });

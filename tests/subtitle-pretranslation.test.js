@@ -257,13 +257,18 @@ test("a newly captured file can wake up a title after an unavailable result", as
   const ctrl = createController({ now: () => clock, loadFile: async () => file,
     translate: async texts => { requests.push(texts); return { ok: true, translations: texts }; } });
   const options = { video: { currentTime: 0 }, watchId: "1", enabled: true, source: "en", target: "th" };
-  ctrl.update(options); await flush(); clock += 3000;
+  ctrl.update(options); await flush();
   assert.equal(ctrl.update(options).status, "bulk_unavailable");
+  assert.equal(ctrl.needsRetry(), false);
   file = { cues: cues(3), language: "en" };
   ctrl.noteAsset();
+  assert.equal(ctrl.needsRetry(), false, "respect the retry delay without dropping the new file");
+  clock += 1000;
+  assert.equal(ctrl.needsRetry(), true);
   ctrl.update(options); await flush(); ctrl.update(options); await flush();
   assert.equal(requests[0].length, 3);
   assert.equal(ctrl.update(options).status, "bulk_ready");
+  assert.equal(ctrl.needsRetry(), false);
 });
 
 test("visible dialogue wakes official subtitle verification even after asset retries ran out during silence", async () => {
@@ -285,7 +290,9 @@ test("visible dialogue wakes official subtitle verification even after asset ret
   }
   assert.equal(reads, 3);
   dialogue = "This is the first visible dialogue.";
-  clock += 1000; ctrl.update(options); await flush();
+  clock += 1000;
+  assert.equal(ctrl.needsRetry(), true, "dialogue checks survive the asset retry limit");
+  ctrl.update(options); await flush();
   assert.equal(ctrl.update(options).text, "Line 0");
   assert.equal(reads, 4);
   assert.equal(translations, 0);
@@ -305,6 +312,8 @@ test("dialogue retries need fresh evidence, stop after two attempts and ignore u
   assert.equal((await tick()).reason, "needs_dialogue");
   dialogue = "Third line";
   assert.equal((await tick()).reason, "dialogue_unconfirmed");
+  clock += 1000;
+  assert.equal(ctrl.needsRetry(), false, "stop scanning after the last dialogue retry");
   dialogue = "Another line"; await tick();
   assert.equal(reads, 3);
   reason = "identity_mismatch";
@@ -366,20 +375,76 @@ test("a second track that still cannot be verified after new primary lines switc
 });
 
 test("a disabled or image-based primary shows the manual prompt without waiting for text", async () => {
-  let clock = 100, reads = 0;
-  const options = { video: { currentTime: 0, paused: false }, watchId: "1", enabled: true, kind: "official",
+  let clock = 100, reads = 0, scans = 0;
+  const results = [];
+  const video = { currentTime: 0, paused: false, querySelectorAll() { scans++; return []; } };
+  const options = { video, watchId: "1", enabled: true, kind: "official",
     source: "current", target: "zh-Hans", trackId: "chinese" };
   const ctrl = createController({ now: () => clock, getDialogue: () => null,
+    onUpdate() { results.push(ctrl.update(options)); },
     loadFile: async (_video, { onDiagnostic }) => { reads++; onDiagnostic("target_unverified_terminal"); return null; },
     translate: () => assert.fail("an official track is never billed")
   });
   ctrl.update(options); await flush();
-  clock += 3000; options.video.currentTime = 3; ctrl.noteAsset();
-  assert.equal(ctrl.update(options).reason, "target_unverified");
+  assert.equal(results.length, 1);
+  assert.equal(results[0].reason, "target_unverified");
+  ctrl.noteAsset();
+  for (let i = 0; i < 100; i++) {
+    clock += 600;
+    assert.equal(ctrl.needsRetry(), false);
+  }
+  assert.equal(ctrl.update(options).reason, "target_unverified", "media events cannot restart a terminal read");
   await flush();
+  assert.equal(scans, 0);
   assert.equal(reads, 1);
   ctrl.update({ ...options, enabled: false }); ctrl.update(options); await flush();
   assert.equal(reads, 2);
+  assert.equal(results.length, 2);
+});
+
+test("a short official opening cue renders when the file settles, before the first poll", async () => {
+  const options = { video: { currentTime: 0.1 }, watchId: "1", enabled: true, kind: "official", target: "th" };
+  const results = [];
+  let reads = 0;
+  const ctrl = createController({
+    loadFile: async () => {
+      reads++;
+      return { cues: [{ start: 0.05, end: 0.45, text: "First line" }], language: "th" };
+    },
+    onUpdate() { results.push(ctrl.update(options)); }
+  });
+  assert.equal(ctrl.update(options).status, "bulk_loading");
+  assert.equal(results.length, 0);
+  await flush();
+  assert.equal(results.length, 1);
+  assert.equal(results[0].status, "official_ready");
+  assert.equal(results[0].text, "First line");
+  assert.equal(results[0].nextCueTime, 0.45);
+  assert.equal(reads, 1);
+  options.video.currentTime = 0.6;
+  assert.equal(ctrl.update(options).text, "");
+});
+
+test("disabled and superseded file requests never wake the renderer", async () => {
+  const options = { video: { currentTime: 0 }, watchId: "1", enabled: true, kind: "official", target: "th" };
+  const pending = [];
+  let updates = 0;
+  const ctrl = createController({
+    loadFile: () => new Promise(resolve => pending.push(resolve)),
+    onUpdate() { updates++; }
+  });
+  ctrl.update(options); await flush();
+  ctrl.update({ ...options, enabled: false });
+  ctrl.update(options); await flush();
+  options.watchId = "2";
+  ctrl.update(options); await flush();
+  pending[0]({ cues: cues(1) });
+  pending[1](null);
+  await flush();
+  assert.equal(updates, 0);
+  pending[2]({ cues: cues(1) });
+  await flush();
+  assert.equal(updates, 1);
 });
 
 test("official second subtitles follow seeks without sending text to a translator", async () => {

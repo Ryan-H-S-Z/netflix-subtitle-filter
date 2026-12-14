@@ -26,6 +26,10 @@ async function openPopup(store, allowPermission, browser = null, legacySession =
     elements.set(match[1], makeElement());
   }
   const element = id => elements.get(id);
+  const featureInputs = [...html.matchAll(/id="([^"]+)" data-feature="([^"]+)"/g)].map(([, id, key]) => {
+    element(id).dataset.feature = key;
+    return element(id);
+  });
   const requests = [];
   const timers = new Map();
   let timerId = 0;
@@ -34,9 +38,10 @@ async function openPopup(store, allowPermission, browser = null, legacySession =
     NetflixSubtitleUiI18n: require("../src/ui-i18n.js"),
     NetflixSubtitleFilterRules: require("../src/filter-rules.js"),
     document: {
-      getElementById: element, querySelectorAll: () => [], documentElement: {},
+      getElementById: element, querySelectorAll: selector => selector === "[data-feature]" ? featureInputs : [], documentElement: {},
       createElement: makeElement, createTextNode: text => text
     },
+    window: { close() { browser.closed = true; } },
     URL,
     setTimeout(fn) { timers.set(++timerId, fn); return timerId; },
     clearTimeout(id) { timers.delete(id); },
@@ -47,7 +52,10 @@ async function openPopup(store, allowPermission, browser = null, legacySession =
       },
       storage: {
         sync: { get: defaults => browser ? Promise.resolve({ ...defaults, ...browser.settings }) : new Promise(() => {}),
-          set: async values => Object.assign(browser.settings, values) },
+          set: async values => {
+            if (browser.rejectSave) throw new Error("Storage unavailable");
+            Object.assign(browser.settings, values);
+          } },
         session: {
           getKeys: legacySession ? undefined : async () => [...store.keys()],
           get: async name => {
@@ -68,6 +76,12 @@ async function openPopup(store, allowPermission, browser = null, legacySession =
     status: element("translation-key-status"), requests,
     save: () => element("translation-key-form").listeners.submit({ preventDefault() {} }),
     element,
+    async toggle(id, checked) {
+      const input = element(id);
+      assert.equal(input.disabled, false, id);
+      input.checked = checked;
+      await input.listeners.change();
+    },
     poll() {
       const [id, fn] = timers.entries().next().value;
       timers.delete(id);
@@ -133,7 +147,7 @@ function watchTab(url = "https://www.netflix.com/watch/12345") {
   browser.tabs = {
     query: async () => [{ id: 1, url: browser.url }],
     async sendMessage(_id, message, options) {
-      if (message.type === "NCH_GET_CARD_FILTER_STATUS") return null;
+      if (["NCH_GET_CARD_FILTER_STATUS", "NCH_APPLY_CARD_FILTER"].includes(message.type)) return null;
       assert.equal(options.frameId, 0);
       browser.messages.push(JSON.parse(JSON.stringify(message)));
       if (message.type === "NCH_GET_TRANSLATION_STATE" && browser.delayedRead) return browser.delayedRead;
@@ -347,4 +361,139 @@ test("the style tab follows AI and saves second subtitle preferences without sta
   assert.equal(browser.settings.translationFontColor, "#ffd800");
   assert.equal(browser.settings.translationBackground, false);
   assert.ok(browser.messages.every(m => m.type !== "NCH_SET_TRANSLATION"));
+});
+
+test("feature switches persist independently, including previous floating and banner preferences", async () => {
+  const browser = watchTab();
+  const popup = await openPopup(new Map(), true, browser);
+  assert.equal(popup.element("feature-count").textContent, "12 of 14 on");
+  const names = {
+    "secondary-enabled":"secondaryEnabled", "auto-subtitles":"autoSubtitlesEnabled",
+    "ai-translation":"aiTranslationEnabled", "chinese-conversion":"chineseConversionEnabled",
+    "subtitle-style":"subtitleStyleEnabled", "subtitle-menu":"subtitleMenuEnabled",
+    "subtitle-shortcuts":"shortcutsEnabled", "local-subtitles":"localSubtitlesEnabled",
+    "quality-enabled":"qualityEnabled", "server-catalog":"serverCatalogEnabled",
+    "latest-refresh":"latestRefreshEnabled", "show-floating":"showFloatingButton",
+    "hide-home-billboard":"hideHomeBillboard"
+  };
+  for (const [id, key] of Object.entries(names)) {
+    const value = key === "hideHomeBillboard";
+    assert.equal(popup.element(id).checked, !value);
+    await popup.toggle(id, value);
+    assert.equal(browser.settings[key], value, key);
+  }
+  const reopened = await openPopup(new Map(), false, browser);
+  assert.equal(reopened.element("feature-count").textContent, "1 of 14 on");
+  for (const [id, key] of Object.entries(names)) assert.equal(reopened.element(id).checked, browser.settings[key]);
+  assert.equal(reopened.element("secondary-language").disabled, true);
+  assert.equal(reopened.element("style-up").disabled, true);
+  assert.equal(reopened.element("open-player-panel").disabled, true);
+  assert.equal(reopened.element("primary-language").disabled, true);
+  assert.equal(reopened.element("secondary-language").value, "th");
+  assert.deepEqual(browser.messages, [{ type: "NCH_GET_TRANSLATION_STATE" }], "disabled features do not probe playback or start jobs");
+  await reopened.toggle("secondary-enabled", true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reopened.element("secondary-language").disabled, false);
+  assert.equal(reopened.element("style-up").disabled, true);
+  assert.equal(reopened.element("translation-action").disabled, true);
+  assert.equal(reopened.element("player-disabled-label").textContent, "AI translation is off");
+  await reopened.toggle("subtitle-style", true);
+  assert.equal(reopened.element("style-up").disabled, false);
+  await reopened.toggle("ai-translation", true);
+  assert.equal(reopened.element("translation-action").disabled, false, "manual generation remains available without auto-apply");
+  assert.equal(browser.settings.secondarySubtitleLanguage, "th");
+});
+
+test("a disabled converter does not charge AI and official tracks remain available without AI", async () => {
+  const browser = watchTab();
+  browser.settings.secondarySubtitleLanguage = "zh-hans";
+  browser.settings.chineseConversionEnabled = false;
+  browser.state.available.push({language: "zh-TW", id:"tw"});
+  const popup = await openPopup(new Map(), false, browser);
+  assert.equal(popup.element("translation-action").disabled, true);
+  await popup.element("translation-action").listeners.click();
+  assert.ok(browser.messages.every(m => m.type === "NCH_GET_TRANSLATION_STATE"));
+  await popup.toggle("ai-translation", false);
+  await popup.toggle("chinese-conversion", true);
+  assert.equal(popup.element("translation-action").dataset.i18n, "simplifyChinese");
+  assert.equal(popup.element("translation-action").disabled, false);
+  popup.element("secondary-language").value = "en";
+  await popup.element("secondary-language").listeners.change();
+  assert.equal(popup.element("translation-action").disabled, false);
+  assert.equal(popup.element("translation-action").dataset.i18n, "translationLoadOfficial");
+});
+
+test("filter switches stay synchronized and a failed write restores the previous value", async () => {
+  const browser = watchTab();
+  browser.settings.cardFilter = { enabled:false, groups:[["ja"], ["es"]] };
+  const popup = await openPopup(new Map(), false, browser);
+  await popup.toggle("settings-filter-enabled", true);
+  assert.equal(popup.element("filter-enabled").checked, true);
+  assert.equal(browser.settings.cardFilter.enabled, true);
+  assert.deepEqual(browser.settings.cardFilter.groups, [["ja"], ["es"]]);
+  await popup.toggle("filter-enabled", false);
+  assert.equal(popup.element("settings-filter-enabled").checked, false);
+  assert.equal(browser.settings.cardFilter.enabled, false);
+  browser.rejectSave = true;
+  await popup.toggle("settings-filter-enabled", true);
+  await popup.toggle("quality-enabled", false);
+  assert.equal(popup.element("settings-filter-enabled").checked, false);
+  assert.equal(popup.element("quality-enabled").checked, true);
+  assert.equal(popup.element("status").hidden, false);
+});
+
+test("the quality shortcut opens only that player section independently of all subtitle entry points", async () => {
+  const browser = watchTab();
+  Object.assign(browser.settings, { showFloatingButton: false, localSubtitlesEnabled: false, secondaryEnabled: false });
+  const popup = await openPopup(new Map(), false, browser);
+  const button = popup.element("open-quality-panel");
+  assert.equal(popup.element("local-import").hidden, true);
+  assert.equal(button.hidden, false);
+  assert.equal(button.disabled, false);
+  await popup.toggle("quality-enabled", false);
+  assert.equal(button.hidden, true);
+  assert.equal(button.disabled, true);
+  await popup.toggle("quality-enabled", true);
+  await button.listeners.click();
+  assert.deepEqual(browser.messages, [{ type: "NCH_OPEN_PLAYER_PANEL", section: "quality" }]);
+  assert.equal(browser.closed, true);
+});
+
+test("service token is never prefilled, empty submission is harmless and clearing is explicit", async () => {
+  const values = new Map([["subtitleServiceToken","sample"]]);
+  const popup = await openPopup(values, true, watchTab());
+  const field = popup.element("service-token");
+  const clear = popup.element("clear-service-token");
+  const save = () => popup.element("service-token-form").listeners.submit({ preventDefault() {} });
+  assert.equal(field.value, "");
+  assert.equal(clear.hidden,false);
+  await save();
+  assert.equal(values.get("subtitleServiceToken"),"sample");
+  await clear.listeners.click();
+  assert.equal(values.has("subtitleServiceToken"),false);
+  assert.equal(clear.hidden,true);
+  field.value = "  test  ";
+  await save();
+  assert.equal(field.value,"");
+  assert.equal(clear.hidden,false);
+  assert.equal(values.get("subtitleServiceToken"),"test");
+});
+
+test("during translation a progress bar replaces the redundant action and failure restores retry",async () => {
+  const browser = watchTab();
+  const popup = await openPopup(new Map(),true,browser);
+  await popup.element("translation-action").listeners.click();
+  browser.state = {...browser.state,status:"bulk_progress",done:3,total:24};
+  await popup.poll();
+  const meter = popup.element("translation-progress");
+  assert.equal(meter.hidden,false);
+  assert.equal(meter.value,3);
+  assert.equal(meter.max,24);
+  assert.equal(popup.element("translation-action").hidden,true);
+  assert.equal(popup.element("translation-stop").hidden,false);
+  browser.state = {...browser.state,status:"network"};
+  await popup.poll();
+  assert.equal(meter.hidden,true);
+  assert.equal(popup.element("translation-action").hidden,false);
+  assert.equal(popup.element("translation-action").disabled,false);
 });
