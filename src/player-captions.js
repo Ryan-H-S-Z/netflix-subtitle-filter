@@ -30,5 +30,39 @@
     return anchor;
   }
 
-  root.NetflixPlayerCaptions = Object.freeze({ findAnchor });
+  // Netflix may insert the first caption after the translated cue, or wrap it
+  // onto another line when controls settle. Observe only this startup window.
+  function watchStartup(video, check) {
+    const scope = video.closest?.('.watch-video, [data-uia="player"]') || video.parentElement;
+    if (!scope) return;
+    const selectors = CAPTION_LAYER + ", " + CAPTION_LINES;
+    let frame = 0;
+    function schedule() {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        check();
+      });
+    }
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        if (record.target.closest?.(selectors) || record.target.parentElement?.closest(selectors)
+          || Array.from(record.addedNodes).some(node => node.matches?.(selectors) || node.querySelector?.(selectors))) {
+          schedule();
+          return;
+        }
+      }
+    });
+    observer.observe(scope, {subtree:true, childList:true, characterData:true, attributes:true, attributeFilter:["style","class"]});
+    schedule();
+    const timer = setTimeout(stop, 3000);
+    function stop() {
+      observer.disconnect();
+      clearTimeout(timer);
+      cancelAnimationFrame(frame);
+    }
+    return stop;
+  }
+
+  root.NetflixPlayerCaptions = Object.freeze({ findAnchor, watchStartup });
 })(globalThis);

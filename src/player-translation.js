@@ -96,6 +96,7 @@
     let currentVideo = null;
     let displayed = { text: "", status: "off" };
     let placement = null;
+    let stopStartupCheck;
     let horizontalOffset = 0;
     let fontColor = defaults.translationFontColor;
     let textBackground = "rgba(0, 0, 0, .68)";
@@ -301,6 +302,29 @@
       });
     }
 
+    function checkStartupOverlap() {
+      if (!placement?.visible || layer.hidden || !currentVideo?.isConnected
+        || enabledFor !== getVideoId() || document.fullscreenElement !== placement.fullscreen) return;
+      const anchor = root.NetflixPlayerCaptions.findAnchor(currentVideo, side.value)?.getBoundingClientRect();
+      if (!anchor || anchor.height <= 0 || anchor.height >= placement.frameHeight / 2) return;
+      const box = layer.getBoundingClientRect();
+      if (box.bottom <= anchor.top || box.top >= anchor.bottom) return;
+      const { above, frameTop, frameHeight } = placement;
+      const gap = 8;
+      let target = above ? anchor.top - gap - box.height : anchor.bottom + gap;
+      if (target < frameTop) target = anchor.bottom + gap;
+      else if (target + box.height > frameTop + frameHeight) target = anchor.top - gap - box.height;
+      const edge = above ? target + box.height : target;
+      placement.fraction = (edge - frameTop) / frameHeight + Number(height.value) / 100;
+      positionLayer(edge, frameTop, frameTop + frameHeight, above);
+    }
+
+    function positionLayer(y, top, bottom, above) {
+      layer.style.top = y + "px";
+      // Percentages in translateY refer to the caption's own height, including wrapped lines.
+      layer.style.transform = `translateY(clamp(${top - y}px, ${above ? "-100%" : "0px"}, calc(${bottom - y}px - 100%)))`;
+    }
+
     function render() {
       const active = enabledFor && enabledFor === getVideoId();
       const text = active && displayed.text;
@@ -314,6 +338,10 @@
       }
       if ((!text && !images) || !currentVideo?.isConnected) {
         if (placement) placement.visible = false;
+        if (!active || !currentVideo?.isConnected) {
+          stopStartupCheck?.();
+          placement = null;
+        }
         if (!layer.hidden) layer.hidden = true;
         if (active && currentVideo?.isConnected && document.fullscreenElement === currentVideo && nativeElement?.parentNode === currentVideo) {
           if (nativeCue?.track === nativeElement.track) nativeElement.track.removeCue(nativeCue);
@@ -349,13 +377,17 @@
       const fullscreen = document.fullscreenElement;
       if (!placement || placement.video !== currentVideo || placement.watchId !== enabledFor
         || placement.fullscreen !== fullscreen || placement.above !== above) {
-        placement = { video: currentVideo, watchId: enabledFor, fullscreen, above, fraction: above ? 0.79 : 0.94 };
+        stopStartupCheck?.();
+        placement = { video: currentVideo, watchId: enabledFor, fullscreen, above, fraction: above ? 0.74 : 0.94 };
+        stopStartupCheck = root.NetflixPlayerCaptions.watchStartup?.(currentVideo, checkStartupOverlap);
       }
+      placement.frameTop = top;
+      placement.frameHeight = frameHeight;
       if (!placement.visible || placement.text !== text || placement.end !== displayed.nextCueTime
         || placement.image !== images?.[0]) {
         const anchor = root.NetflixPlayerCaptions.findAnchor(currentVideo, side.value)?.getBoundingClientRect();
         if (anchor && anchor.height > 0 && anchor.height < frameHeight / 2 && anchor.bottom > top && anchor.top < bottom) {
-          placement.fraction = ((above ? anchor.top - 5 : anchor.bottom + 5) - top) / frameHeight;
+          placement.fraction = ((above ? anchor.top - 8 : anchor.bottom + 8) - top) / frameHeight;
         }
         Object.assign(placement, { visible: true, text, end: displayed.nextCueTime, image: images?.[0] });
       }
@@ -367,9 +399,7 @@
       layer.style.left = (left + width * (inset + horizontalOffset / 100)) + "px";
       layer.style.width = (width * (1 - 2 * inset)) + "px";
       layer.hidden = false;
-      layer.style.top = y + "px";
-      // Percentages in translateY refer to the caption's own height, including wrapped lines.
-      layer.style.transform = `translateY(clamp(${top - y}px, ${above ? "-100%" : "0px"}, calc(${bottom - y}px - 100%)))`;
+      positionLayer(y, top, bottom, above);
     }
 
     function optionDetails() {

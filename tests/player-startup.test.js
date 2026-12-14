@@ -18,6 +18,7 @@ function mountPlayer(tracks = []) {
   let clock = 0;
   let anchorChecks = 0;
   let anchor = null;
+  let startupCheck;
   let layer;
   const makeNode = () => ({
     children: [], dataset: {}, selectedOptions: [], options: [], nextElementSibling: {}, style: { setProperty() {} }, getBoundingClientRect: () => ({height: 24}),
@@ -33,7 +34,10 @@ function mountPlayer(tracks = []) {
   const scope = {
     Date: { now: () => clock },
     document: { createElement: makeNode, title: "Fixture" }, window: { innerWidth: 1920, innerHeight: 1080, addEventListener() {} },
-    NetflixPlayerCaptions: { findAnchor() { anchorChecks++; return anchor; } },
+    NetflixPlayerCaptions: {
+      findAnchor() { anchorChecks++; return anchor; },
+      watchStartup(video, check) { startupCheck = check; return () => { startupCheck = null; }; }
+    },
     AbortController, Option: class { constructor() { this.dataset = {}; } },
     NetflixSubtitleConfig: config,
     NetflixSubtitlePretranslation: { createController: () => ({
@@ -50,7 +54,7 @@ function mountPlayer(tracks = []) {
   const player = scope.NetflixSubtitlePlayerTranslation.mount({
     shadow: { getElementById: field, appendChild(node) { if (node.className === "subtitle-layer translation-layer") layer = node; } }, getVideoId: () => id, saveSettings: async () => {}
   });
-  return { player, id, panel, jobs, inventory, primaryChoices, layer, advance() { clock += 700; }, setAnchor(value) { anchor = value; }, setStatus(status) { playbackStatus = status; }, setText(text) { activeText = text; }, anchorChecks: () => anchorChecks, nextEpisode(next) { id = next; } };
+  return { player, id, panel, jobs, inventory, primaryChoices, layer, checkOverlap() { startupCheck?.(); }, advance() { clock += 700; }, setAnchor(value) { anchor = value; }, setStatus(status) { playbackStatus = status; }, setText(text) { activeText = text; }, anchorChecks: () => anchorChecks, nextEpisode(next) { id = next; } };
 }
 
 test("an idle watch tab does not probe Netflix inventory; opening the subtitle picker requests it after metadata", () => {
@@ -193,4 +197,24 @@ test("ready subtitles stop periodic updates after menu discovery and reuse geome
   assert.equal(f.inventory.length, 1);
   f.panel.hidden = false;
   assert.equal(f.player.needsUpdate(), true);
+});
+
+test("startup adjusts a late two-line primary only while it overlaps the second subtitle", async () => {
+  const f = mountPlayer();
+  const video = {readyState:4, isConnected:true, closest:()=>({querySelector:()=>null}),
+    getBoundingClientRect:()=>({left:0,right:1280,top:0,bottom:720})};
+  f.player.update(video,f.id);
+  await f.player.setFromPopup({watchId:f.id,kind:"ai",source:"en",target:"zh-hans"});
+  f.setText("第一句");
+  f.player.update(video,f.id);
+  f.layer.getBoundingClientRect = () => {
+    const bottom = parseFloat(f.layer.style.top);
+    return {top:bottom-50,bottom,height:50};
+  };
+  f.setAnchor({getBoundingClientRect:()=>({top:505,bottom:590,height:85})});
+  f.checkOverlap();
+  assert.equal(f.layer.getBoundingClientRect().bottom,497);
+  f.setAnchor({getBoundingClientRect:()=>({top:610,bottom:660,height:50})});
+  f.checkOverlap();
+  assert.equal(f.layer.getBoundingClientRect().bottom,497);
 });
