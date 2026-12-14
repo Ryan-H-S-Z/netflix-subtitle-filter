@@ -16,6 +16,7 @@ async function handler(config, requestModel) {
   let running = 0;
   const waiting = [];
   const admin = await openAdmin(config, drain);
+  const catalog = require("./catalog.cjs").createCatalog(config.cache, admin);
   function drain() {
     while (waiting.length && running < admin.concurrency()) {
       running++;
@@ -65,6 +66,7 @@ async function handler(config, requestModel) {
     const error = (code, message) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify({error:message})); };
     if (req.url === prefix + "health" && req.method === "GET") { res.end('{"ok":true,"version":1}'); return; }
     if (req.url === admin.base || req.url.startsWith(admin.base + "/")) return admin.route(req, res);
+    if (req.url === prefix + "catalog") return catalog(req, res);
     const name = req.url.slice(prefix.length);
     if (!req.url.startsWith(prefix) || !filenamePattern.test(name)) return error(404,"not_found");
     const dest = path.join(config.cache, name);

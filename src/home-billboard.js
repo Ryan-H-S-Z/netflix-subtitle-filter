@@ -63,9 +63,18 @@
     if (firstStop || hasSource) media.load();
   }
 
+  let observing = false;
+  const observer = new MutationObserver(apply);
   function apply() {
     const root = document.documentElement;
     const hidden = isHidden();
+    if (observing !== hidden) {
+      observing = hidden;
+      if (hidden) observer.observe(document, {
+        subtree: true, childList: true, attributes: true, attributeFilter: ["src", "autoplay", "data-uia"]
+      });
+      else observer.disconnect?.();
+    }
     if (root && root.classList.contains(HIDDEN_CLASS) !== hidden) {
       root.classList.toggle(HIDDEN_CLASS, hidden);
     }
@@ -97,18 +106,12 @@
     // Leave the original page visible when settings cannot be read.
   });
 
-  // Netflix can replace the player or reassign its source after the switch
-  // has been applied. Observe those changes instead of only the root class.
-  new MutationObserver(apply).observe(document, {
-    subtree: true,
-    childList: true,
-    attributes: true,
-    attributeFilter: ["src", "autoplay", "data-uia"]
-  });
   for (const eventName of ["play", "playing", "loadstart", "volumechange", "canplay"]) {
     document.addEventListener(eventName, (event) => stopPreview(event.target), true);
   }
   window.addEventListener("popstate", apply);
   // Also detects Netflix's pushState routes and non-attribute srcObject writes.
-  window.setInterval(apply, 250);
+  window.setInterval(() => {
+    if (observing || isHidden()) apply();
+  }, 250);
 })();

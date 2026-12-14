@@ -499,6 +499,7 @@
       setPanelOpen(false);
     }
     updateMode();
+    renderSubtitles();
   }
 
   function showToast(message, duration = 2600) {
@@ -666,8 +667,8 @@
   function scheduleBoundary(video, next) {
     if (!video || video.paused || video.seeking || video.readyState < 3 || !(video.playbackRate > 0)) return;
     const delay = (next - video.currentTime) * 1000 / video.playbackRate;
-    if (Number.isFinite(delay) && delay <= 650) {
-      cueTimer = window.setTimeout(renderSubtitles, Math.max(16, Math.ceil(delay)));
+    if (Number.isFinite(delay)) {
+      cueTimer = window.setTimeout(renderSubtitles, Math.min(2147483647, Math.max(16, Math.ceil(delay))));
     }
   }
 
@@ -790,10 +791,7 @@
     updateOffsetLabel();
     updateMode();
 
-    if (isVideoFullscreen()) {
-      updateNativeFullscreenCues(state.videoElement);
-    }
-
+    renderSubtitles();
     return result;
   }
 
@@ -1029,6 +1027,7 @@
     if (playerSettingChanged) {
       updateStyleControls();
       updateMode();
+      if (getVideoId()) renderSubtitles();
     }
   });
 
@@ -1066,10 +1065,10 @@
       updateMode();
     }
     mountHost();
-    if (getVideoId() || state.videoElement) renderSubtitles();
+    if (getVideoId() && (!state.videoElement?.isConnected || playerTranslation.needsUpdate())) renderSubtitles();
   }, 600);
 
-  for (const type of ["loadedmetadata", "playing", "seeked", "seeking", "ratechange", "pause"]) {
+  for (const type of ["loadedmetadata", "playing", "seeked", "seeking", "ratechange", "pause", "waiting", "ended"]) {
     document.addEventListener(type, event => {
       if (event.target.tagName !== "VIDEO" || !getVideoId()) return;
       if (event.target !== state.videoElement) state.lastVideoScanAt = -Infinity;
@@ -1085,6 +1084,7 @@
     Object.assign(state.settings, savedSettings);
     updateStyleControls();
     updateMode();
+    if (getVideoId()) renderSubtitles();
   }).catch(() => {
     updateStyleControls();
     updateMode();

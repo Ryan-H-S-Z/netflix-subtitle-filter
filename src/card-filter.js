@@ -459,6 +459,45 @@
     return uiLanguageController.apply(value);
   }
 
+  let remoteCatalog = null;
+
+  async function catalogRequest(data) {
+    if (!state.filter.enabled || !isCardRoute()) return null;
+    try {
+      return await chrome.runtime.sendMessage({type:"NCH_CATALOG_SERVICE", data});
+    } catch { return null; }
+  }
+
+  function requestCardTags(cards) {
+    const remote = remoteCatalog;
+    if (!remote || remote.pending || remote.filter !== state.filter) return;
+    const batch = new Map();
+    for (const card of cards) {
+      if (remote.tags.has(card.tagKey)) continue;
+      batch.set(card.tagKey, {id:card.titleId, watch:card.watchCandidateId,
+        title:card.titleId ? "" : card.title || ""});
+      if (batch.size === 300) break;
+    }
+    if (!batch.size) return;
+    remote.pending = true;
+    catalogRequest({action:"query", scope:state.memberScope, groups:state.filter.groups,
+      cards:[...batch.values()]}).then(reply => {
+      if (remote !== remoteCatalog) return;
+      remote.pending = false;
+      if (remote.filter !== state.filter || !isCardRoute()) return;
+      if (!reply?.ok || !Array.isArray(reply.results) || reply.results.length !== batch.size
+        || reply.results.some(result => ![rules.MATCH, rules.NO_MATCH, rules.UNKNOWN].includes(result?.state)
+          || !Array.isArray(result.matchedLanguages))
+        || Object.keys(remote.times).some(code => reply.times?.[code] !== remote.times[code])) {
+        rebuildIndexes({localOnly:true});
+        return;
+      }
+      let index = 0;
+      for (const key of batch.keys()) remote.tags.set(key, reply.results[index++]);
+      scheduleApply();
+    });
+  }
+
   function applyFilter() {
     clearAppliedState();
     state.hasUnresolvedRelease = false;
@@ -471,6 +510,10 @@
 
     const collection = collectCards();
     const cards = collection.cards;
+    if (remoteCatalog) {
+      for (const card of cards) card.tagKey = card.titleId || JSON.stringify([card.watchCandidateId,card.title]);
+      requestCardTags(cards);
+    }
     const recentIds = new Set();
     for (const card of cards) {
       const id = card.titleId || card.watchCandidateId;
@@ -483,13 +526,13 @@
     let unknown = 0;
 
     for (const card of cards) {
-      const result = rules.evaluateTitle(
-        card.titleId, state.filter, state.indexes, card.title, card.watchCandidateId
-      );
+      const result = remoteCatalog
+        ? { ...(remoteCatalog.tags.get(card.tagKey) || {state:rules.UNKNOWN, matchedLanguages:[]}) }
+        : rules.evaluateTitle(card.titleId, state.filter, state.indexes, card.title, card.watchCandidateId);
       // The subtitle directory can lag the release row, including after a successful crawl.
       const id = card.titleId || card.watchCandidateId;
       const recent = card.isRecent || recentIds.has(id) || windowIds?.has(id);
-      if (recent && result.state !== rules.MATCH) {
+      if (recent && result.state !== rules.MATCH && (!remoteCatalog || remoteCatalog.tags.has(card.tagKey))) {
         result.state = rules.UNKNOWN;
         state.hasUnresolvedRelease = true;
       }
@@ -550,6 +593,7 @@
   }
 
   function observeDom() {
+    if (/^\/watch\//.test(location.pathname)) return;
     observer.observe(document.body || document.documentElement, {
       subtree: true,
       childList: true,
@@ -687,8 +731,10 @@
     latestEvidence = null,
     retryAttempt = 0,
     skipLatestSync = false,
-    latestOwnsRetry = false
+    latestOwnsRetry = false,
+    localOnly = false
   } = {}) {
+    remoteCatalog = null;
     window.clearTimeout(state.retryTimer);
     state.retryTimer = null;
     state.abortController?.abort();
@@ -733,6 +779,20 @@
         }
       }
       hydrateReleaseWindow(sequence);
+      // Latest refreshes and explicit rebuilds require new evidence from the signed-in tab.
+      if (!localOnly && !force && !minimumBuiltAt && !latestEvidence && !onLatestRoute()) {
+        const reply = await catalogRequest({action:"query", scope:context.scope, groups:state.filter.groups, cards:[]});
+        if (state.loadSequence !== sequence || !isCardRoute()) return statusSnapshot({started:false});
+        if (reply?.ok && selected.every(code => config.isCatalogFresh(reply.times?.[code]))) {
+          remoteCatalog = {filter:state.filter, tags:new Map(), times:reply.times, pending:false};
+          state.indexes = Object.fromEntries(selected.map(code => [code, {complete:true,builtAt:reply.times[code]}]));
+          state.loading = false;
+          state.cacheMode = "cached";
+          state.nextCatalogCheck = 0;
+          scheduleApply();
+          return statusSnapshot({catalogsReady:true});
+        }
+      }
       const indexes = await catalog.loadIndexes(selected, {
         context,
         force,
@@ -779,6 +839,13 @@
       }
 
       state.indexes = mergePendingCatalogRecords(indexes);
+      for (const code of selected) {
+        const index = state.indexes[code];
+        if (index?.complete && !index.stale && config.isCatalogFresh(index.builtAt)) {
+          void catalogRequest({action:"store", scope:context.scope, code, builtAt:index.builtAt,
+            ids:Array.from(index.ids), titles:Array.from(index.titles || [])});
+        }
+      }
       state.loading = false;
       state.nextCatalogCheck = 0;
       state.cacheMode = selected.length > 0 && cached.size === selected.length
@@ -1261,6 +1328,7 @@
 
     invalidateLatestSync();
     state.loadSequence++;
+    remoteCatalog = null;
     state.pendingCatalogRecords.clear();
     state.abortController?.abort();
     state.indexes = {};
@@ -1315,6 +1383,10 @@
             state.pendingCatalogRecords.set(code, record);
           }
         } else {
+          if (remoteCatalog) {
+            rebuildIndexes({localOnly:true});
+            return;
+          }
           state.indexes = { ...state.indexes, [code]: catalog.cacheRecordToIndex(record) };
           scheduleApply();
         }

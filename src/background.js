@@ -536,7 +536,25 @@ chrome.runtime.onInstalled.addListener(() => {
   ignoreTaskFailure(enqueue(cleanupLegacyWeeklySettings));
 });
 
+async function requestCatalog(data, sender) {
+  const url = new URL(sender.url);
+  if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || url.origin !== "https://www.netflix.com"
+    || !config.isCardFilterPath(url.pathname, true)) return null;
+  const {subtitleServiceToken} = await chrome.storage.session.get("subtitleServiceToken");
+  if (!subtitleServiceToken) return null;
+  const response = await fetch("https://service.zkteco.co.th:19999/netflix-subtitles/v1/catalog", {
+    method:"POST", credentials:"omit", redirect:"error", signal:AbortSignal.timeout(3500),
+    headers:{Authorization:"Bearer " + subtitleServiceToken, "Content-Type":"application/json"},
+    body:JSON.stringify(data)
+  });
+  return response.ok ? response.json() : null;
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "NCH_CATALOG_SERVICE") {
+    requestCatalog(message.data, sender).then(sendResponse, () => sendResponse(null));
+    return true;
+  }
   if (["NCH_TRACK_LOOKUP","NCH_TRACK_GENERATE"].includes(message?.type)) {
     globalThis.NetflixTrackService(message, sender).then(sendResponse);
     return true;

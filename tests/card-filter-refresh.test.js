@@ -32,6 +32,7 @@ function card(id, inReleaseRow) {
 }
 
 async function openPage(path, cards, firstIds = [], {
+  catalogService = () => null,
   storedLatest = () => ({ ok: true, generation: 0, snapshot: null }),
   groups = [["en"]],
   loadOtherLanguage = async () => []
@@ -116,7 +117,7 @@ async function openPage(path, cards, firstIds = [], {
         sync: { get: async () => ({ cardFilter: filter }) },
         onChanged: { addListener(callback) { listener.storage = callback; } }
       },
-      runtime: { sendMessage: async message => storedLatest(message), onMessage: { addListener() {} } }
+      runtime: { sendMessage: async message => message.type === "NCH_CATALOG_SERVICE" ? catalogService(message.data) : storedLatest(message), onMessage: { addListener() {} } }
     },
     document, window, location, URL, AbortController, Date,
     MutationObserver: class { observe() {} disconnect() {} }
@@ -342,4 +343,38 @@ test("a newer English catalog from another tab survives the remaining French cat
   await page.settle();
   assert.equal(page.loads, 1);
   assert.equal(ordinary.dataset.nchCardFilterState, filterRules.MATCH);
+});
+
+test("a warm server filters distinct browse IDs without loading the full local catalog", async () => {
+  const calls = [];
+  const builtAt = Date.now();
+  const ordinary = card("81000001", false);
+  const duplicate = card("81000001", false);
+  const page = await openPage("/browse", [ordinary, duplicate], [], {
+    catalogService(data) {
+      calls.push(data);
+      return {ok:true,times:{en:builtAt},results:data.cards.map(() => ({state:"match",matchedLanguages:["en"]}))};
+    }
+  });
+  await page.settle();
+  assert.equal(page.loads,0);
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].cards.length,1);
+  assert.equal(ordinary.dataset.nchCardFilterState,filterRules.MATCH);
+  assert.equal(duplicate.dataset.nchCardFilterState,filterRules.MATCH);
+});
+
+test("a failed server card query falls back to the existing catalog and playback sends no tag requests", async () => {
+  const ordinary = card("81000001", false);
+  const page = await openPage("/browse", [ordinary], ["81000001"], {
+    catalogService(data) {
+      return data.cards?.length === 0 ? {ok:true,times:{en:Date.now()}} : null;
+    }
+  });
+  await page.settle();
+  assert.equal(page.loads,1);
+  assert.equal(ordinary.dataset.nchCardFilterState,filterRules.MATCH);
+  let requests = 0;
+  await openPage("/watch/81000001", [], [], {catalogService() { requests++; }});
+  assert.equal(requests,0);
 });

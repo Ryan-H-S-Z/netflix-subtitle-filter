@@ -329,3 +329,35 @@ test("a personal API key cannot divert a Traditional Chinese conversion to OpenA
     track:{...track,source:"zh-TW",target:"zh-hans"}},sender);
   assert.equal(result.payer,"service");
 });
+
+test("catalog filtering persists, checks tokens and isolates regions and users", async t => {
+  const cache = await fs.mkdtemp(path.join(os.tmpdir(),"subtitle-tags-"));
+  const config = {cache, token:"default-user", adminToken:"admin"};
+  const server = http.createServer(await handler(config));
+  await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await fs.rm(cache,{recursive:true,force:true});
+  });
+  const base = "http://127.0.0.1:"+server.address().port+"/netflix-subtitles/";
+  const post = (data, token="default-user", endpoint="v1/catalog") => fetch(base+endpoint,{
+    method:"POST", headers:{authorization:"Bearer "+token},body:JSON.stringify(data)
+  });
+  const scope = "TH-abc-123";
+  const query = {action:"query", scope, groups:[["en"],["zh-hant","zh-hans"]],
+    cards:["12345","54321"].map(id=>({id,title:""}))};
+  assert.equal((await post(query,"wrong")).status,403);
+  for (const code of ["en","zh-hant","zh-hans"]) {
+    const res = await post({action:"store",scope,code,builtAt:Date.now(),ids:code==="en"?["12345"]:["12345","54321"],titles:[]});
+    assert.equal(res.status,200);
+  }
+  server.removeAllListeners("request");
+  server.on("request",await handler(config));
+  const result = await (await post(query)).json();
+  assert.deepEqual(result.results.map(r=>r.state),["match","no-match"]);
+  assert.deepEqual(result.results[0].matchedLanguages,["en","zh-hant","zh-hans"]);
+  assert.equal((await (await post({...query,scope:"US-abc-123"})).json()).missing,true);
+  const {token} = await (await post({action:"create",name:"other",limit:null},"admin","admin/settings")).json();
+  assert.equal((await (await post(query,token)).json()).missing,true);
+});

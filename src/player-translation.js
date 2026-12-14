@@ -124,6 +124,7 @@
     let primaryPending = null;
     let primaryRetry = 0;
     let secondaryApplied = "";
+    let lastPairTracks, lastPairLanguage, lastPairSource;
 
 
     const quality = controls.querySelector("#nch-quality");
@@ -197,6 +198,7 @@
             if (result?.tracks?.length || !metadata.tracks?.length) metadata = result || {};
             updatePickers();
             nativeMenu.update();
+            onUpdate?.();
           }
         }).catch(() => {}).finally(() => {
           if (metadataRequest === aborter) {
@@ -448,17 +450,26 @@
       });
     }
 
-    let nextLayoutCheck = 0;
+    let layoutDirty = false;
+    function invalidateLayout() {
+      layoutDirty = true;
+      if (displayed.text || displayed.images?.length) onUpdate?.();
+    }
+    window.addEventListener("resize", invalidateLayout);
+    const resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(invalidateLayout) : null;
     let lastFullscreen = null;
     let lastVideo = null;
     function present(result) {
-      const now = Date.now();
       const sameImages = (displayed.images?.length || 0) === (result.images?.length || 0)
         && (!result.images?.length || result.images.every((row, i) => row === displayed.images[i]));
       const fullscreen = document.fullscreenElement;
       const paint = result.text !== displayed.text || result.nextCueTime !== displayed.nextCueTime || !sameImages || displayed.imageTrack !== result.imageTrack
         || currentVideo !== lastVideo || fullscreen !== lastFullscreen || (fullscreen && fullscreen === currentVideo)
-        || now >= nextLayoutCheck;
+        || layoutDirty;
+      if (currentVideo !== lastVideo) {
+        resizeObserver?.disconnect();
+        if (currentVideo) resizeObserver?.observe(currentVideo);
+      }
       lastVideo = currentVideo;
       lastFullscreen = fullscreen;
       displayed = result;
@@ -467,7 +478,7 @@
       const message = (assetReasons[result.reason] || messages[result.reason] || messages[result.status] || messages.api) + progress + batches;
       if (status.textContent !== message) status.textContent = message;
       if (paint) {
-        nextLayoutCheck = now + 600;
+        layoutDirty = false;
         render();
       }
     }
@@ -520,8 +531,8 @@
       const tracks = details.tracks || [];
       const primary = settingsSnapshot.primarySubtitleLanguage || "";
       if (!primary) primaryApplied = "";
-      const first = primary && config.matchOfficialLanguage(tracks, primary);
-      if (first && primaryApplied !== primary && !primaryPending && Date.now() >= primaryRetry) {
+      const first = primary && primaryApplied !== primary && config.matchOfficialLanguage(tracks, primary);
+      if (first && !primaryPending && Date.now() >= primaryRetry) {
         const request = root.NetflixSubtitleAssets.setPrimary(video, watchId, first);
         primaryPending = request;
         request.then(applied => {
@@ -540,6 +551,11 @@
         return;
       }
       if (!tracks.length || primaryPending) return;
+      if (secondaryApplied && lastPairTracks === tracks && lastPairLanguage === language
+        && lastPairSource === settingsSnapshot.translationSource) return;
+      lastPairTracks = tracks;
+      lastPairLanguage = language;
+      lastPairSource = settingsSnapshot.translationSource;
       const selected = enabledFor === watchId && activeKind === "official"
         && tracks.find(track => track.id === activeTrackId && track.language === language);
       const official = selected || config.matchOfficialLanguage(tracks, language);
@@ -587,9 +603,20 @@
       // early subtitle choice stays pending until the media metadata exists.
       const readyVideo = video?.readyState > 0 ? video : null;
       const result = bulk.update({ video: readyVideo, watchId, source: activeSource, target: activeTarget, kind: activeKind,
-        trackId: activeTrackId, enabled: Boolean(enabledFor), title: enabledFor && readyVideo ? details.title || readTitle(video, watchId) : "" });
+        trackId: activeTrackId, enabled: Boolean(enabledFor), title: enabledFor && activeKind === "ai" && readyVideo ? details.title || readTitle(video, watchId) : "" });
       present(enabledFor && !readyVideo ? { status: "waiting", text: "" } : result);
       return result.nextCueTime ?? Infinity;
+    }
+
+    // A loaded track is driven by media events and its next cue boundary.
+    // Only discovery, pending jobs and visible controls need another poll.
+    function needsUpdate() {
+      if (!panel.hidden || Date.now() <= menuCheckUntil || nativeMenu.mounted?.()) return true;
+      if (settingsSnapshot.primarySubtitleLanguage && primaryApplied !== settingsSnapshot.primarySubtitleLanguage) {
+        if (primaryPending || (Date.now() >= primaryRetry && Date.now() >= metadataRetry)) return true;
+      }
+      if (settingsSnapshot.secondarySubtitleLanguage && !secondaryApplied) return true;
+      return Boolean(enabledFor) && !["official_ready", "bulk_ready"].includes(displayed.status);
     }
 
     function getState() {
@@ -642,6 +669,7 @@
       secondaryApplied = kind === "off" ? "" : JSON.stringify([requested, kind, official?.id, settingsSnapshot.translationSource]);
       activate(kind, requested, official?.id, original);
       update(metadataWatch === watchId ? currentVideo : null, watchId);
+      onUpdate?.();
       nativeMenu.update();
       return getState();
     }
@@ -665,7 +693,7 @@
 
     status.textContent = messages.off;
     setSettings(defaults);
-    return { update, setSettings, getState, setFromPopup, moveSubtitle };
+    return { update, needsUpdate, setSettings, getState, setFromPopup, moveSubtitle };
   }
 
   root.NetflixSubtitlePlayerTranslation = Object.freeze({ mount });

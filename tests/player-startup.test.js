@@ -14,6 +14,7 @@ function mountPlayer(tracks = []) {
   const inventory = [];
   const jobs = [];
   let activeText = "";
+  let playbackStatus = "off";
   let clock = 0;
   let anchorChecks = 0;
   let anchor = null;
@@ -36,7 +37,7 @@ function mountPlayer(tracks = []) {
     AbortController, Option: class { constructor() { this.dataset = {}; } },
     NetflixSubtitleConfig: config,
     NetflixSubtitlePretranslation: { createController: () => ({
-      update(options) { jobs.push(options); return { status: "off", text: activeText }; }
+      update(options) { jobs.push(options); return { status: playbackStatus, text: activeText }; }
     }) },
     NetflixSecondarySubtitleMenu: { create: () => ({ update() {} }) },
     NetflixSubtitleAssets: {
@@ -49,7 +50,7 @@ function mountPlayer(tracks = []) {
   const player = scope.NetflixSubtitlePlayerTranslation.mount({
     shadow: { getElementById: field, appendChild(node) { if (node.className === "subtitle-layer translation-layer") layer = node; } }, getVideoId: () => id, saveSettings: async () => {}
   });
-  return { player, id, panel, jobs, inventory, primaryChoices, layer, advance() { clock += 700; }, setAnchor(value) { anchor = value; }, setText(text) { activeText = text; }, anchorChecks: () => anchorChecks, nextEpisode(next) { id = next; } };
+  return { player, id, panel, jobs, inventory, primaryChoices, layer, advance() { clock += 700; }, setAnchor(value) { anchor = value; }, setStatus(status) { playbackStatus = status; }, setText(text) { activeText = text; }, anchorChecks: () => anchorChecks, nextEpisode(next) { id = next; } };
 }
 
 test("an idle watch tab does not probe Netflix inventory; opening the subtitle picker requests it after metadata", () => {
@@ -169,4 +170,27 @@ test("WASD moves the active second subtitle relative to its current position", a
   assert.ok(center() < x);
   f.player.moveSubtitle("d");
   assert.equal(center(), x);
+});
+
+test("ready subtitles stop periodic updates after menu discovery and reuse geometry", async () => {
+  const f = mountPlayer([{id:"th", language:"th"}]);
+  let measurements = 0;
+  const video = { readyState: 4, isConnected: true,
+    getBoundingClientRect() { measurements++; return {left:0, right:1920, top:0, bottom:1080}; }
+  };
+  f.player.setSettings({...config.DEFAULT_SETTINGS, secondarySubtitleLanguage:"th"});
+  f.player.update(video, f.id);
+  await new Promise(resolve => setImmediate(resolve));
+  f.setText("สวัสดี");
+  f.setStatus("official_ready");
+  f.player.update(video, f.id);
+  for (let i = 0; i < 6; i++) {
+    f.advance();
+    f.player.update(video, f.id);
+  }
+  assert.equal(f.player.needsUpdate(), false);
+  assert.equal(measurements, 1);
+  assert.equal(f.inventory.length, 1);
+  f.panel.hidden = false;
+  assert.equal(f.player.needsUpdate(), true);
 });
